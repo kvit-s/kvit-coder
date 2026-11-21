@@ -22,8 +22,12 @@ func TestAttachPastesNamesEachCopy(t *testing.T) {
 	src := t.TempDir()
 	a := filepath.Join(src, "a.txt")
 	b := filepath.Join(src, "b.txt")
-	os.WriteFile(a, []byte("first\nsecond\n"), 0o644)
-	os.WriteFile(b, []byte("only"), 0o644)
+	if err := os.WriteFile(a, []byte("first\nsecond\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(b, []byte("only"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	missing := filepath.Join(src, "gone.txt")
 
 	got := attachPastes("compare [paste1] with [paste3]\n", []string{a, missing, b}, sess, ui.NewWriter(0))
