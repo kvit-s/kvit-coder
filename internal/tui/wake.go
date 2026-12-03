@@ -1,6 +1,9 @@
 package tui
 
 import (
+	"errors"
+	"io/fs"
+	"os"
 	"path/filepath"
 
 	"github.com/kvit-s/kvit-coder/internal/inbox"
@@ -20,6 +23,12 @@ import (
 // next turn's first poll, and one the agent already reported in-turn is not
 // repeated here. A missing proc directory means no processes, not an error.
 func PollProcsToInbox(procDir, inboxDir string) (int, error) {
+	// procs.New would create the directory, and with it the session's own
+	// directory, on every poll of a session that has not had a turn yet, so
+	// opening kvit-coder-ui and leaving it left an empty session behind.
+	if _, err := os.Stat(procDir); errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
 	reg, err := procs.New(procDir)
 	if err != nil {
 		return 0, err

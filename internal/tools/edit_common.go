@@ -87,6 +87,23 @@ func (b *BaseEditTool) ReadFileForEdit(fullPath string) (content string, isNewFi
 	return string(data), false, nil
 }
 
+// newFileMode is the permission set a file gets when a tool creates it.
+const newFileMode = 0644
+
+// keepFileMode gives tempPath the permissions of the file at fullPath, or
+// newFileMode when there is no file there yet. Every tool that writes a file
+// writes a temporary file and renames it over the target, and os.CreateTemp
+// makes that temporary file readable by its owner only (0600). Without this
+// call before the rename, a created file is private to its owner and an
+// overwritten script loses its executable bit.
+func keepFileMode(tempPath, fullPath string) {
+	if info, err := os.Stat(fullPath); err == nil {
+		_ = os.Chmod(tempPath, info.Mode())
+		return
+	}
+	_ = os.Chmod(tempPath, newFileMode)
+}
+
 // WriteFileAtomic writes content to a file atomically using temp file + rename
 func (b *BaseEditTool) WriteFileAtomic(fullPath, content string, isNewFile bool) error {
 	// For new files, ensure parent directory exists
@@ -113,13 +130,7 @@ func (b *BaseEditTool) WriteFileAtomic(fullPath, content string, isNewFile bool)
 		return fmt.Errorf("close temp file: %w", err)
 	}
 
-	// Get file permissions from original file (or use default for new files)
-	info, _ := os.Stat(fullPath)
-	if info != nil {
-		_ = os.Chmod(tempPath, info.Mode())
-	} else {
-		_ = os.Chmod(tempPath, 0644) // Default permissions for new files
-	}
+	keepFileMode(tempPath, fullPath)
 
 	// Atomic rename
 	if err := os.Rename(tempPath, fullPath); err != nil {

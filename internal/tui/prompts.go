@@ -31,6 +31,7 @@ type textModel struct {
 	problem   string
 	done      bool
 	cancelled bool
+	ctrlC     bool // it was cancelled with Ctrl+C rather than Esc
 }
 
 func newTextModel(spec textSpec) *textModel {
@@ -54,6 +55,7 @@ func (m *textModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch k.Type {
 		case tea.KeyCtrlC, tea.KeyEsc:
 			m.cancelled, m.done = true, true
+			m.ctrlC = k.Type == tea.KeyCtrlC
 			return m, tea.Quit
 		case tea.KeyEnter:
 			value := strings.TrimSpace(m.input.Value())
@@ -102,6 +104,7 @@ type waitModel struct {
 	cancel  context.CancelFunc
 	err     error
 	done    bool
+	ctrlC   bool // the work was stopped with Ctrl+C rather than Esc
 }
 
 type workDone struct{ err error }
@@ -122,6 +125,7 @@ func (m *waitModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case tea.KeyMsg:
 		if msg.Type == tea.KeyEsc || msg.Type == tea.KeyCtrlC {
+			m.ctrlC = msg.Type == tea.KeyCtrlC
 			m.cancel()
 		}
 		return m, nil
@@ -148,12 +152,20 @@ type asker interface {
 	wait(message string, work func(context.Context) error) error
 	// say prints a line into the scrollback.
 	say(format string, args ...any)
+	// interrupted reports whether the last pick, text or wait was left with
+	// Ctrl+C rather than Esc.
+	interrupted() bool
 }
 
 // termAsker draws on the terminal kcu runs in.
-type termAsker struct{}
+type termAsker struct {
+	ctrlC bool
+}
 
-func (termAsker) pick(spec pickSpec) (pickResult, bool) {
+func (a *termAsker) interrupted() bool { return a.ctrlC }
+
+func (a *termAsker) pick(spec pickSpec) (pickResult, bool) {
+	a.ctrlC = false
 	if len(spec.Items) == 0 {
 		return pickResult{}, false
 	}
@@ -162,25 +174,29 @@ func (termAsker) pick(spec pickSpec) (pickResult, bool) {
 		fmt.Fprintf(os.Stderr, "\033[31m[error] %v\033[0m\n", err)
 		return pickResult{}, false
 	}
+	a.ctrlC = m.ctrlC
 	if m.cancelled {
 		return pickResult{}, false
 	}
 	return m.result, true
 }
 
-func (termAsker) text(spec textSpec) (string, bool) {
+func (a *termAsker) text(spec textSpec) (string, bool) {
+	a.ctrlC = false
 	m := newTextModel(spec)
 	if _, err := tea.NewProgram(m).Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "\033[31m[error] %v\033[0m\n", err)
 		return "", false
 	}
+	a.ctrlC = m.ctrlC
 	if m.cancelled {
 		return "", false
 	}
 	return strings.TrimSpace(m.input.Value()), true
 }
 
-func (termAsker) wait(message string, work func(context.Context) error) error {
+func (a *termAsker) wait(message string, work func(context.Context) error) error {
+	a.ctrlC = false
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	m := newWaitModel(message, cancel)
@@ -190,12 +206,13 @@ func (termAsker) wait(message string, work func(context.Context) error) error {
 		cancel()
 		return err
 	}
+	a.ctrlC = m.ctrlC
 	if m.err != nil && ctx.Err() != nil {
 		return fmt.Errorf("stopped")
 	}
 	return m.err
 }
 
-func (termAsker) say(format string, args ...any) {
+func (a *termAsker) say(format string, args ...any) {
 	fmt.Printf(format+"\n", args...)
 }

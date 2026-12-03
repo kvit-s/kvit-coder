@@ -20,6 +20,12 @@ This is important to me as I often have dosens of agents opened/running/waiting 
 curl -fsSL https://raw.githubusercontent.com/kvit-s/kvit-coder/main/install.sh | sh
 ```
 
+It installs the latest release into `~/.local/bin`: `kvit-coder` and
+`kvit-coder-ui`, with `kc` and `kcu` as their short names. When that folder is
+not on your PATH it prints the `export PATH=…` line to add to your shell's
+startup file. `KVIT_BIN_DIR` installs into another folder and `KVIT_VERSION`
+installs another release, such as `v0.7.3`.
+
 To build from source, see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 **Windows (native, 10/11).** Download the installer for your machine

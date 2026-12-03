@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,6 +33,12 @@ type answer struct {
 	text string
 	// cancel answers with Esc.
 	cancel bool
+	// ctrlC answers with Ctrl+C.
+	ctrlC bool
+	// cursor, when set, is the label of the row the list must open on.
+	cursor string
+	// detail, when set, must appear in the detail of the row label chooses.
+	detail string
 }
 
 // scriptAsker answers the setup screens' questions from a list, failing the
@@ -39,7 +47,10 @@ type scriptAsker struct {
 	t       *testing.T
 	answers []answer
 	said    []string
+	ctrlC   bool // the last question was answered with Ctrl+C
 }
+
+func (s *scriptAsker) interrupted() bool { return s.ctrlC }
 
 func (s *scriptAsker) next(kind, title string) answer {
 	s.t.Helper()
@@ -57,6 +68,18 @@ func (s *scriptAsker) next(kind, title string) answer {
 func (s *scriptAsker) pick(spec pickSpec) (pickResult, bool) {
 	s.t.Helper()
 	a := s.next("list", spec.Title)
+	s.ctrlC = a.ctrlC
+	if a.ctrlC {
+		return pickResult{}, false
+	}
+	if a.text != "" {
+		s.t.Fatalf("list %q got the answer %q, which was meant for a question", spec.Title, a.text)
+	}
+	if a.cursor != "" {
+		if spec.Start < 0 || spec.Start >= len(spec.Items) || !strings.Contains(spec.Items[spec.Start].Label, a.cursor) {
+			s.t.Errorf("list %q opens on row %d, want the row %q", spec.Title, spec.Start, a.cursor)
+		}
+	}
 	if a.cancel {
 		return pickResult{}, false
 	}
@@ -87,13 +110,20 @@ func (s *scriptAsker) pick(spec pickSpec) (pickResult, bool) {
 		return pickResult{Index: idx[0], Checked: idx}, true
 	}
 	i := find(a.label)
+	if a.detail != "" && !strings.Contains(spec.Items[i].Detail, a.detail) {
+		s.t.Errorf("list %q: row %q says %q, want %q in it", spec.Title, spec.Items[i].Label, spec.Items[i].Detail, a.detail)
+	}
 	return pickResult{Index: i, Checked: []int{i}}, true
 }
 
 func (s *scriptAsker) text(spec textSpec) (string, bool) {
 	s.t.Helper()
 	a := s.next("question", spec.Title)
-	if a.cancel {
+	s.ctrlC = a.ctrlC
+	if a.label != "" || len(a.tick) > 0 || a.deleteLabel != "" {
+		s.t.Fatalf("question %q got an answer meant for a list: %+v", spec.Title, a)
+	}
+	if a.cancel || a.ctrlC {
 		return "", false
 	}
 	if spec.Validate != nil {
@@ -105,6 +135,7 @@ func (s *scriptAsker) text(spec textSpec) (string, bool) {
 }
 
 func (s *scriptAsker) wait(message string, work func(context.Context) error) error {
+	s.ctrlC = false
 	return work(context.Background())
 }
 
@@ -362,6 +393,262 @@ func TestSetupRefusedKey(t *testing.T) {
 			t.Errorf("%s written although nothing was saved", name)
 		}
 	}
+}
+
+// TestSetupFailedCheckOpensOnASafeChoice: after a test request fails, Enter
+// used to save every model, the failed ones included, because "Save all of
+// them anyway" was the first row and the list opened on it.
+func TestSetupFailedCheckOpensOnASafeChoice(t *testing.T) {
+	failing := func(refused bool) func(config.ModelEntry, string) modelsetup.ProbeResult {
+		return func(e config.ModelEntry, key string) modelsetup.ProbeResult {
+			return modelsetup.ProbeResult{Backend: e.APIBackend, KeyRefused: refused, Err: errors.New("API error 402: Insufficient balance")}
+		}
+	}
+	cases := []struct {
+		name    string
+		refused bool
+		cursor  string
+	}{
+		{"no balance", false, "Back to the check screen"},
+		{"key refused", true, "Enter the key again"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			u, dir := setupHome(t, noModelConfig)
+			ask := &scriptAsker{t: t, answers: []answer{
+				{title: "Set up a model provider", label: "OpenCode Zen"},
+				{title: "OpenCode Zen API key", text: "sk-zen-0123456789"},
+				{title: "choose models", tick: []string{"big-pickle"}},
+				{title: "Check the 1 model", label: "Test each model"},
+				{title: "did not answer", cursor: c.cursor, cancel: true},
+				{title: "Check the 1 model", cancel: true},
+				{title: "choose models", cancel: true},
+				{title: "Set up a model provider", cancel: true},
+			}}
+			s := scripted(u, ask, []modelsetup.ListedModel{{ID: "big-pickle"}}, fixtureCatalog(t), failing(c.refused))
+			if s.run() {
+				t.Fatal("reported a save")
+			}
+			ask.done()
+			if _, err := os.Stat(filepath.Join(dir, config.SavedModelsName)); err == nil {
+				t.Error("models.yaml written although nothing was saved")
+			}
+		})
+	}
+
+	t.Run("one of two answered", func(t *testing.T) {
+		u, _ := setupHome(t, noModelConfig)
+		ask := &scriptAsker{t: t, answers: []answer{
+			{title: "Set up a model provider", label: "OpenCode Go"},
+			{title: "OpenCode Go API key", text: "sk-go-0123456789"},
+			{title: "choose models", tick: []string{"muse-spark-1.3-contributor", "kimi-k3"}},
+			{title: "Check the 2 models", label: "Test each model"},
+			{title: "did not answer", cursor: "that answered", label: "that answered"},
+		}}
+		listed := []modelsetup.ListedModel{{ID: "kimi-k3"}, {ID: "muse-spark-1.3-contributor"}}
+		s := scripted(u, ask, listed, fixtureCatalog(t), func(e config.ModelEntry, key string) modelsetup.ProbeResult {
+			if e.Model == "kimi-k3" {
+				return modelsetup.ProbeResult{Backend: e.APIBackend, Err: errors.New("API error 500")}
+			}
+			return modelsetup.ProbeResult{Backend: e.APIBackend}
+		})
+		if !s.run() {
+			t.Fatalf("nothing saved; said:\n%s", strings.Join(ask.said, "\n"))
+		}
+		ask.done()
+		if rows, _ := config.ReadSavedModels(); len(rows) != 1 || rows[0].Model != "muse-spark-1.3-contributor" {
+			t.Errorf("saved rows %+v, want only the model that answered", rows)
+		}
+	})
+}
+
+// TestSetupKeepsATypedKeyAcrossProviders: OpenCode Zen and OpenCode Go both
+// read OPENCODE_API_KEY. A key typed for one, followed by going back to the
+// provider list, used to be forgotten, so the other asked for it again.
+func TestSetupKeepsATypedKeyAcrossProviders(t *testing.T) {
+	const key = "sk-shared-0123456789"
+	listed := []modelsetup.ListedModel{{ID: "muse-spark-1.3-contributor"}}
+
+	t.Run("use it", func(t *testing.T) {
+		u, _ := setupHome(t, noModelConfig)
+		ask := &scriptAsker{t: t, answers: []answer{
+			{title: "Set up a model provider", label: "OpenCode Zen"},
+			{title: "OpenCode Zen API key", text: key},
+			{title: "choose models", cancel: true},
+			{title: "Set up a model provider", label: "OpenCode Go", detail: "key entered, not saved yet"},
+			{title: "OpenCode Go API key", label: "Use the key entered earlier"},
+			{title: "choose models", tick: []string{"muse-spark-1.3-contributor"}},
+			{title: "Check the 1 model", label: "Save"},
+		}}
+		var sent []string
+		s := scripted(u, ask, listed, fixtureCatalog(t), nil)
+		s.listModels = func(ctx context.Context, baseURL, k string, headers map[string]string) ([]modelsetup.ListedModel, error) {
+			sent = append(sent, k)
+			return listed, nil
+		}
+		if !s.run() {
+			t.Fatalf("nothing saved; said:\n%s", strings.Join(ask.said, "\n"))
+		}
+		ask.done()
+		if len(sent) != 2 || sent[1] != key {
+			t.Errorf("model lists asked with keys %q, want the typed key both times", sent)
+		}
+		if got := config.SavedKey("OPENCODE_API_KEY"); got != key {
+			t.Errorf("saved key %q, want the one typed for OpenCode Zen", got)
+		}
+	})
+
+	t.Run("enter another", func(t *testing.T) {
+		u, _ := setupHome(t, noModelConfig)
+		ask := &scriptAsker{t: t, answers: []answer{
+			{title: "Set up a model provider", label: "OpenCode Zen"},
+			{title: "OpenCode Zen API key", text: key},
+			{title: "choose models", cancel: true},
+			{title: "Set up a model provider", label: "OpenCode Go"},
+			{title: "OpenCode Go API key", label: "Enter another key"},
+			{title: "OpenCode Go API key", text: "sk-other-9876543210"},
+			{title: "choose models", tick: []string{"muse-spark-1.3-contributor"}},
+			{title: "Check the 1 model", label: "Save"},
+		}}
+		s := scripted(u, ask, listed, fixtureCatalog(t), nil)
+		if !s.run() {
+			t.Fatalf("nothing saved; said:\n%s", strings.Join(ask.said, "\n"))
+		}
+		ask.done()
+		if got := config.SavedKey("OPENCODE_API_KEY"); got != "sk-other-9876543210" {
+			t.Errorf("saved key %q, want the one entered second", got)
+		}
+	})
+}
+
+// TestSetupCtrlCClosesSetup: Esc goes back one screen. Ctrl+C did the same,
+// so leaving setup from a field took several presses under a banner that
+// says Ctrl+C exits; now one press closes setup from any screen.
+func TestSetupCtrlCClosesSetup(t *testing.T) {
+	cases := map[string][]answer{
+		"address field": {
+			{title: "Set up a model provider", label: "Local server"},
+			{title: "Address of the local server", ctrlC: true},
+		},
+		"model list": {
+			{title: "Set up a model provider", label: "OpenCode Go"},
+			{title: "OpenCode Go API key", text: "sk-go-0123456789"},
+			{title: "choose models", ctrlC: true},
+		},
+		"check screen": {
+			{title: "Set up a model provider", label: "OpenCode Go"},
+			{title: "OpenCode Go API key", text: "sk-go-0123456789"},
+			{title: "choose models", tick: []string{"muse-spark-1.3-contributor"}},
+			{title: "Check the 1 model", ctrlC: true},
+		},
+	}
+	for name, answers := range cases {
+		t.Run(name, func(t *testing.T) {
+			u, dir := setupHome(t, noModelConfig)
+			ask := &scriptAsker{t: t, answers: answers}
+			s := scripted(u, ask, []modelsetup.ListedModel{{ID: "muse-spark-1.3-contributor"}}, fixtureCatalog(t), nil)
+			if s.run() {
+				t.Fatal("reported a save")
+			}
+			ask.done()
+			if last := ask.said[len(ask.said)-2]; last != "Setup closed; nothing was saved." {
+				t.Errorf("setup ended saying %q; said:\n%s", last, strings.Join(ask.said, "\n"))
+			}
+			for _, name := range []string{config.SavedModelsName, config.CredentialsName} {
+				if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+					t.Errorf("%s written although setup was closed", name)
+				}
+			}
+			if u.ask != ask {
+				t.Error("the UI's asker was not restored after setup")
+			}
+		})
+	}
+}
+
+// TestListFailure: a server that is not running used to be reported as Go's
+// own error text, "Get \"http://…/models\": dial tcp …: connect: connection
+// refused".
+func TestListFailure(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := "http://" + ln.Addr().String() + "/v1"
+	ln.Close() // nothing listens there now
+	local := modelsetup.LocalProvider(addr)
+	_, refused := modelsetup.ListModels(context.Background(), nil, addr, "", nil)
+	if refused == nil {
+		t.Fatal("listing from a closed port succeeded")
+	}
+	got := listFailure(local, refused)
+	if !strings.HasPrefix(got, "Nothing answered at "+addr+" (") || !strings.Contains(got, "Start the server and choose Try again") {
+		t.Errorf("refused connection reads %q", got)
+	}
+
+	noHost := &url.Error{Op: "Get", URL: "http://box:8000/v1/models", Err: &net.OpError{
+		Op: "dial", Net: "tcp", Err: &net.DNSError{Name: "box", Err: "no such host", IsNotFound: true},
+	}}
+	if got := listFailure(modelsetup.LocalProvider("http://box:8000/v1"), noHost); !strings.HasPrefix(got, "No computer named box was found") {
+		t.Errorf("unknown host reads %q", got)
+	}
+
+	status := errors.New("https://opencode.ai/zen/go/v1/models answered 401: unauthorized")
+	hosted := modelsetup.Provider{Name: "OpenCode Go", Kind: modelsetup.Hosted}
+	if got := listFailure(hosted, status); got != "OpenCode Go did not list its models: "+status.Error() {
+		t.Errorf("an answer with an error status reads %q", got)
+	}
+}
+
+// TestSetupLeavesOutModelsThatCannotChat: embedding and other models that
+// produce no text are not offered, and the person is told how many were
+// left out.
+func TestSetupLeavesOutModelsThatCannotChat(t *testing.T) {
+	embedding := modelsetup.ListedModel{ID: "bge-m3", Kind: "embedding", Outputs: []string{"embedding"}}
+
+	t.Run("some left out", func(t *testing.T) {
+		u, _ := setupHome(t, noModelConfig)
+		ask := &scriptAsker{t: t, answers: []answer{
+			{title: "Set up a model provider", label: "OpenCode Go"},
+			{title: "OpenCode Go API key", text: "sk-go-0123456789"},
+			{title: "choose models", cancel: true},
+			{title: "Set up a model provider", cancel: true},
+		}}
+		chat := modelsetup.ListedModel{ID: "muse-spark-1.3-contributor", Kind: "chat", Outputs: []string{"text"}}
+		s := scripted(u, ask, []modelsetup.ListedModel{embedding, chat}, fixtureCatalog(t), nil)
+		var offered []string
+		s.ask = &peekAsker{scriptAsker: ask, peek: func(spec pickSpec) {
+			if strings.Contains(spec.Title, "choose models") {
+				for _, it := range spec.Items {
+					offered = append(offered, it.Label)
+				}
+			}
+		}}
+		s.run()
+		ask.done()
+		if len(offered) != 1 || offered[0] != chat.ID {
+			t.Errorf("offered %v, want only %s", offered, chat.ID)
+		}
+		if !ask.saidSomething("Left out 1 model that cannot be used for chat") {
+			t.Errorf("no line about the model left out; said:\n%s", strings.Join(ask.said, "\n"))
+		}
+	})
+
+	t.Run("all left out", func(t *testing.T) {
+		u, _ := setupHome(t, noModelConfig)
+		ask := &scriptAsker{t: t, answers: []answer{
+			{title: "Set up a model provider", label: "Local server"},
+			{title: "Address of the local server", text: "http://box:8000/v1"},
+			{title: "What now?", label: "Back to the provider list"},
+			{title: "Set up a model provider", cancel: true},
+		}}
+		s := scripted(u, ask, []modelsetup.ListedModel{{ID: "nomic-embed-text"}}, nil, nil)
+		s.run()
+		ask.done()
+		if !ask.saidSomething("Local server lists only models that cannot be used for chat") {
+			t.Errorf("no line saying why; said:\n%s", strings.Join(ask.said, "\n"))
+		}
+	})
 }
 
 // TestSetupMarksModelsAlreadySetUp: a model a row already sends to the same

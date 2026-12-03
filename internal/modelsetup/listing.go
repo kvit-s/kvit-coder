@@ -22,6 +22,36 @@ type ListedModel struct {
 	// max_model_len in its model list, and for llama.cpp ServerContext asks
 	// /props. Hosted gateways report nothing here; models.dev has it.
 	Context int
+	// Kind and Outputs are what the endpoint says the model is for, when it
+	// says. OpenCode gives each model a type ("chat", "embedding", "image",
+	// "video" and others) and the kinds of output it produces ("text",
+	// "embedding", "image/png"). llama.cpp, vLLM, Ollama and LM Studio give
+	// neither, so both are empty for a local server.
+	Kind    string
+	Outputs []string
+}
+
+// Chats reports whether the model can hold the conversation an agent turn
+// is. When the endpoint describes the model, it cannot if it is an embedding
+// model or produces no text. When the endpoint does not, an id with "embed"
+// in it marks an embedding model, as in Ollama's nomic-embed-text.
+func (m ListedModel) Chats() bool {
+	if m.Kind == "" && len(m.Outputs) == 0 {
+		return !strings.Contains(strings.ToLower(m.ID), "embed")
+	}
+	switch strings.ToLower(m.Kind) {
+	case "embedding", "embeddings":
+		return false
+	}
+	if len(m.Outputs) == 0 {
+		return true
+	}
+	for _, o := range m.Outputs {
+		if o == "text" {
+			return true
+		}
+	}
+	return false
 }
 
 // ListModels asks an OpenAI-compatible endpoint which models it serves:
@@ -60,6 +90,10 @@ func ListModels(ctx context.Context, client *http.Client, baseURL, key string, h
 		Data []struct {
 			ID          string `json:"id"`
 			MaxModelLen int    `json:"max_model_len"`
+			// Read one by one in listedKind, so an endpoint that shapes them
+			// differently still has its list read.
+			Type       json.RawMessage `json:"type"`
+			Modalities json.RawMessage `json:"modalities"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &list); err != nil {
@@ -72,10 +106,28 @@ func ListModels(ctx context.Context, client *http.Client, baseURL, key string, h
 			continue
 		}
 		seen[m.ID] = true
-		models = append(models, ListedModel{ID: m.ID, Context: m.MaxModelLen})
+		kind, outputs := listedKind(m.Type, m.Modalities)
+		models = append(models, ListedModel{ID: m.ID, Context: m.MaxModelLen, Kind: kind, Outputs: outputs})
 	}
 	sort.Slice(models, func(i, j int) bool { return models[i].ID < models[j].ID })
 	return models, nil
+}
+
+// listedKind reads a model list entry's "type" string and the "output" list
+// of its "modalities" object, OpenCode's shape. Anything else reads as not
+// given.
+func listedKind(typ, modalities json.RawMessage) (string, []string) {
+	var kind string
+	if len(typ) > 0 {
+		_ = json.Unmarshal(typ, &kind)
+	}
+	var mods struct {
+		Output []string `json:"output"`
+	}
+	if len(modalities) > 0 && json.Unmarshal(modalities, &mods) != nil {
+		mods.Output = nil
+	}
+	return kind, mods.Output
 }
 
 // ServerContext asks a llama.cpp server for the context size it was started

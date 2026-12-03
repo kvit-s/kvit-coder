@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -35,6 +36,11 @@ type setupRun struct {
 	loadCatalog func(ctx context.Context) (*modelsetup.Catalog, string, error)
 	probe       func(ctx context.Context, p modelsetup.Provider, e config.ModelEntry, key string, headers map[string]string, tryOthers bool) modelsetup.ProbeResult
 	openBrowser func(url string) bool
+	// typedKeys holds the keys typed during this :setup and not saved yet, by
+	// variable name. Going back to the provider list keeps them, so a key
+	// typed for OpenCode Zen is offered again for OpenCode Go, which reads the
+	// same OPENCODE_API_KEY, rather than having to be pasted twice.
+	typedKeys map[string]string
 }
 
 func (u *UI) newSetupRun() *setupRun {
@@ -42,7 +48,7 @@ func (u *UI) newSetupRun() *setupRun {
 	if d, err := config.UserDir(); err == nil {
 		dir = filepath.Join(d, "cache")
 	}
-	s := &setupRun{u: u, ask: u.ask, catalogDir: dir}
+	s := &setupRun{u: u, ask: u.ask, catalogDir: dir, typedKeys: map[string]string{}}
 	s.listModels = func(ctx context.Context, baseURL, key string, headers map[string]string) ([]modelsetup.ListedModel, error) {
 		return modelsetup.ListModels(ctx, nil, baseURL, key, headers)
 	}
@@ -63,16 +69,23 @@ func (u *UI) runSetup() bool {
 }
 
 func (s *setupRun) run() bool {
+	closing := &closingAsker{asker: s.ask}
+	s.ask = closing
+	// Web search's screens ask through the UI's asker; Ctrl+C closes those too.
+	outer := s.u.ask
+	s.u.ask = closing
+	defer func() { s.u.ask = outer }()
+
 	webSaved := false
 	for {
 		p, web, ok := s.chooseProvider()
 		if !ok {
 			if webSaved {
-				s.ask.say("Setup closed.")
+				closing.asker.say("Setup closed.")
 			} else {
-				s.ask.say("Setup closed; nothing was saved.")
+				closing.asker.say("Setup closed; nothing was saved.")
 			}
-			s.ask.say("")
+			closing.asker.say("")
 			return false
 		}
 		if web {
@@ -82,6 +95,48 @@ func (s *setupRun) run() bool {
 		if s.setUpProvider(p) {
 			return true
 		}
+	}
+}
+
+// closingAsker makes Ctrl+C close the whole of :setup, where Esc goes back
+// one screen. Once Ctrl+C is pressed, every later question is answered as
+// Esc without being shown and nothing more is printed, so each screen
+// returns to the one before it until the provider list closes setup.
+type closingAsker struct {
+	asker
+	closed bool
+}
+
+func (a *closingAsker) pick(spec pickSpec) (pickResult, bool) {
+	if a.closed {
+		return pickResult{}, false
+	}
+	res, ok := a.asker.pick(spec)
+	a.closed = !ok && a.asker.interrupted()
+	return res, ok
+}
+
+func (a *closingAsker) text(spec textSpec) (string, bool) {
+	if a.closed {
+		return "", false
+	}
+	v, ok := a.asker.text(spec)
+	a.closed = !ok && a.asker.interrupted()
+	return v, ok
+}
+
+func (a *closingAsker) wait(message string, work func(context.Context) error) error {
+	if a.closed {
+		return errors.New("stopped")
+	}
+	err := a.asker.wait(message, work)
+	a.closed = a.asker.interrupted()
+	return err
+}
+
+func (a *closingAsker) say(format string, args ...any) {
+	if !a.closed {
+		a.asker.say(format, args...)
 	}
 }
 
@@ -98,6 +153,16 @@ func keySource(env string) string {
 	return "no key yet"
 }
 
+// keySource is the package's keySource, which also knows the keys typed
+// earlier in this :setup.
+func (s *setupRun) keySource(env string) string {
+	src := keySource(env)
+	if src == "no key yet" && s.typedKeys[env] != "" {
+		return "key entered, not saved yet"
+	}
+	return src
+}
+
 // chooseProvider is the first list of :setup: the model providers, and web
 // search below them. web reports that web search was chosen.
 func (s *setupRun) chooseProvider() (p modelsetup.Provider, web, ok bool) {
@@ -106,7 +171,7 @@ func (s *setupRun) chooseProvider() (p modelsetup.Provider, web, ok bool) {
 		detail := ""
 		switch p.Kind {
 		case modelsetup.Hosted:
-			detail = keySource(p.KeyEnv)
+			detail = s.keySource(p.KeyEnv)
 		case modelsetup.Local:
 			detail = "llama.cpp, vLLM, Ollama or LM Studio; no key needed"
 		case modelsetup.Other:
@@ -178,6 +243,22 @@ func (s *setupRun) keyFor(p modelsetup.Provider) (key string, typed, ok bool) {
 }
 
 func (s *setupRun) askKey(name, env, page string, optional bool) (string, bool, bool) {
+	if earlier := s.typedKeys[env]; earlier != "" {
+		res, ok := s.ask.pick(pickSpec{
+			Title: name + " API key",
+			Items: []pickItem{
+				{Label: "Use the key entered earlier", Detail: "saved to credentials.json as " + env + " when you save the models"},
+				{Label: "Enter another key"},
+			},
+		})
+		if !ok {
+			return "", false, false
+		}
+		if res.Index == 0 {
+			s.ask.say("Using the key entered earlier for %s.", env)
+			return earlier, true, true
+		}
+	}
 	if page != "" {
 		if s.openBrowser(page) {
 			s.ask.say("%s issues keys at %s, which is now open in your browser.", name, page)
@@ -202,6 +283,7 @@ func (s *setupRun) askKey(name, env, page string, optional bool) (string, bool, 
 	}
 	if key != "" {
 		s.ask.say("Key entered for %s.", env)
+		s.typedKeys[env] = key
 	}
 	return key, key != "", true
 }
@@ -354,12 +436,26 @@ func (s *setupRun) fetchCandidates(p modelsetup.Provider, key string) ([]modelse
 			s.ask.say("The models.dev catalog could not be loaded (%v), so protocols and context sizes are found by a test request instead.", catErr)
 		}
 		if err == nil && len(listed) > 0 {
-			return modelsetup.Candidates(p, listed, cat), true
+			// Embedding, image and other models that produce no text cannot
+			// run a turn, and ticking one saves a row that never answers.
+			var chat []modelsetup.ListedModel
+			for _, m := range listed {
+				if m.Chats() {
+					chat = append(chat, m)
+				}
+			}
+			if left := len(listed) - len(chat); left > 0 && len(chat) > 0 {
+				s.ask.say("Left out %s that cannot be used for chat, such as embedding and image models.", plural(left, "model"))
+			}
+			if len(chat) > 0 {
+				return modelsetup.Candidates(p, chat, cat), true
+			}
+			err = errNoChatModels
 		}
 		if err == nil {
 			err = errors.New("the list was empty")
 		}
-		s.ask.say("%s did not list its models: %v", p.Name, err)
+		s.ask.say("%s", listFailure(p, err))
 		res, ok := s.ask.pick(pickSpec{
 			Title: "What now?",
 			Items: []pickItem{
@@ -379,6 +475,31 @@ func (s *setupRun) fetchCandidates(p modelsetup.Provider, key string) ([]modelse
 			return modelsetup.Candidates(p, []modelsetup.ListedModel{{ID: id}}, cat), true
 		}
 	}
+}
+
+// errNoChatModels is an endpoint's model list with no model that chats in it.
+var errNoChatModels = errors.New("no model in the list can be used for chat")
+
+// listFailure says why the endpoint's model list did not arrive. When no
+// connection could be made at all, which for a local server usually means it
+// is not running, it says that in words and keeps the system's reason short.
+func listFailure(p modelsetup.Provider, err error) string {
+	if errors.Is(err, errNoChatModels) {
+		return fmt.Sprintf("%s lists only models that cannot be used for chat, such as embedding models.", p.Name)
+	}
+	var dns *net.DNSError
+	if errors.As(err, &dns) {
+		return fmt.Sprintf("No computer named %s was found, so %s could not be reached at %s. Check the address.", dns.Name, p.Name, p.BaseURL)
+	}
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "dial" {
+		next := "Check that it is running and reachable from here, then try again."
+		if p.Kind == modelsetup.Local {
+			next = "Start the server and choose Try again, or go back to the provider list to give another address."
+		}
+		return fmt.Sprintf("Nothing answered at %s (%v). %s", p.BaseURL, op.Err, next)
+	}
+	return fmt.Sprintf("%s did not list its models: %v", p.Name, err)
 }
 
 // fillServerContext asks a llama.cpp server for its context size, for the
@@ -734,7 +855,17 @@ func (s *setupRun) test(p modelsetup.Provider, rows []config.ModelEntry, chosen 
 	}
 	items = append(items, pickItem{Label: "Back to the check screen"})
 	actions = append(actions, "back")
-	res, ok := s.ask.pick(pickSpec{Title: plural(failed, "model") + " did not answer", Items: items})
+	// Enter must not save a model that just failed to answer, so the cursor
+	// starts on the models that did answer, else on typing the refused key
+	// again, else on going back.
+	start := len(items) - 1
+	for i, a := range actions {
+		if a == "answered" || a == "key" {
+			start = i
+			break
+		}
+	}
+	res, ok := s.ask.pick(pickSpec{Title: plural(failed, "model") + " did not answer", Items: items, Start: start})
 	if !ok {
 		return nil, "", true
 	}
@@ -749,6 +880,7 @@ func (s *setupRun) test(p modelsetup.Provider, rows []config.ModelEntry, chosen 
 	case "all":
 		return rows, "", false
 	case "key":
+		delete(s.typedKeys, p.KeyEnv) // the endpoint refused it; do not offer it again
 		k, _, ok := s.askKey(p.Name, p.KeyEnv, p.KeyPage, false)
 		if ok && k != "" {
 			return nil, k, false

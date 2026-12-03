@@ -63,6 +63,21 @@ func TestWriteOverwritesWithoutAHandshake(t *testing.T) {
 	}
 }
 
+// TestWriteNamesWhatItDid: the result told the model "created" for every
+// write made without the handshake, overwrites included.
+func TestWriteNamesWhatItDid(t *testing.T) {
+	cfg := writeToolConfig(t, false)
+	path := filepath.Join(cfg.Workspace.Root, "notes.txt")
+	tool := NewWriteFileTool(cfg, NewToolContext())
+
+	if m := callWrite(t, tool, path, "first\n"); m["action"] != "created" {
+		t.Errorf("writing a new file reported action %v, want created", m["action"])
+	}
+	if m := callWrite(t, tool, path, "second\n"); m["action"] != "overwritten" {
+		t.Errorf("overwriting the file reported action %v, want overwritten", m["action"])
+	}
+}
+
 // TestWriteStagesTheOverwriteUnderPreviewMode: preview_mode is what the
 // handshake is for, and it still works.
 func TestWriteStagesTheOverwriteUnderPreviewMode(t *testing.T) {

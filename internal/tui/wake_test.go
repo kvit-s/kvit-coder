@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -109,11 +110,14 @@ func TestPollProcsToInboxTickDelivers(t *testing.T) {
 }
 
 // TestPollProcsToInboxEmptyRegistry: a session that never started a
-// background process is zero events, not an error. (New creates the proc
-// directory on open; the point is the empty registry is quiet.)
+// background process is zero events, not an error, and the poll creates
+// nothing: it runs every time the prompt is drawn, and creating the proc
+// directory created the session's directory with it, so opening
+// kvit-coder-ui and leaving it left an empty session behind.
 func TestPollProcsToInboxEmptyRegistry(t *testing.T) {
-	procDir := filepath.Join(t.TempDir(), "no-such-proc")
-	inboxDir := t.TempDir()
+	sessionDir := filepath.Join(t.TempDir(), "2026-12-03-abcdef")
+	procDir := filepath.Join(sessionDir, session.ProcSubdir)
+	inboxDir := filepath.Join(sessionDir, session.InboxSubdir)
 	n, err := PollProcsToInbox(procDir, inboxDir)
 	if err != nil {
 		t.Fatalf("PollProcsToInbox: %v", err)
@@ -123,6 +127,9 @@ func TestPollProcsToInboxEmptyRegistry(t *testing.T) {
 	}
 	if got := inbox.PendingCount(inboxDir); got != 0 {
 		t.Errorf("PendingCount = %d, want 0", got)
+	}
+	if _, err := os.Stat(sessionDir); !os.IsNotExist(err) {
+		t.Errorf("polling a session with no turns created %s (stat: %v)", sessionDir, err)
 	}
 }
 func contains(s, sub string) bool {

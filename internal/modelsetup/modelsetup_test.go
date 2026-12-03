@@ -248,6 +248,47 @@ func TestListModels(t *testing.T) {
 	}
 }
 
+// TestListModelsReadsWhatAModelIsFor: OpenCode's lists include embedding,
+// image and other models that produce no text, which setup offered beside the
+// chat models. The entries below are shaped as OpenCode sends them.
+func TestListModelsReadsWhatAModelIsFor(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"data":[
+			{"id":"muse-spark-1.3","type":"chat","modalities":{"input":["text"],"output":["text"]}},
+			{"id":"bge-m3","type":"embedding","modalities":{"input":["text"],"output":["embedding"]}},
+			{"id":"gpt-6-luna-decision","type":"decision","modalities":{"output":["decision"]}},
+			{"id":"gemini-omni-1.2-flash","type":"video","modalities":{"output":["video/mp4","text"]}},
+			{"id":"odd-shape","type":7,"modalities":["text"]},
+			{"id":"nomic-embed-text"},
+			{"id":"qwen3-coder"}
+		]}`)
+	}))
+	defer srv.Close()
+	models, err := ListModels(context.Background(), srv.Client(), srv.URL+"/v1", "", nil)
+	if err != nil {
+		t.Fatalf("the list did not read: %v", err)
+	}
+	chats := map[string]bool{}
+	for _, m := range models {
+		chats[m.ID] = m.Chats()
+	}
+	want := map[string]bool{
+		"muse-spark-1.3":        true,
+		"bge-m3":                false, // an embedding model
+		"gpt-6-luna-decision":   false, // produces no text
+		"gemini-omni-1.2-flash": true,  // produces text among other things
+		"odd-shape":             true,  // fields it cannot read count as not given
+		"nomic-embed-text":      false, // no type given; the id names an embedding model
+		"qwen3-coder":           true,
+	}
+	if !reflect.DeepEqual(chats, want) {
+		t.Errorf("chats = %v, want %v", chats, want)
+	}
+	if m := models[0]; m.ID != "bge-m3" || m.Kind != "embedding" || !reflect.DeepEqual(m.Outputs, []string{"embedding"}) {
+		t.Errorf("first entry read as %+v", m)
+	}
+}
+
 // fakeEndpoint answers chat completions, responses or messages requests for
 // the paths in serve, refuses keys other than "good", and 404s the rest.
 func fakeEndpoint(t *testing.T, serve map[string]bool) *httptest.Server {

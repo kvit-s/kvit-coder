@@ -75,6 +75,7 @@ type pickerModel struct {
 	result    pickResult
 	done      bool
 	cancelled bool
+	ctrlC     bool // it was cancelled with Ctrl+C rather than Esc
 }
 
 const pickMaxRows = 14
@@ -192,7 +193,7 @@ func (m *pickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		switch msg.Type {
 		case tea.KeyCtrlC:
-			m.cancelled, m.done = true, true
+			m.cancelled, m.done, m.ctrlC = true, true, true
 			return m, tea.Quit
 		case tea.KeyEsc:
 			if m.filter != "" {

@@ -1336,8 +1336,8 @@ func (t *WriteFileTool) Call(ctx context.Context, args json.RawMessage) (any, er
 		}, nil
 	}
 
-	// New file - write directly
-	return t.writeFile(fullPath, displayPath, params.Text, true)
+	// A new file, or an overwrite with preview_mode off: write it now.
+	return t.writeFile(fullPath, displayPath, params.Text, isNewFile)
 }
 
 // writeFile performs the actual file write
@@ -1359,6 +1359,7 @@ func (t *WriteFileTool) writeFile(fullPath, displayPath, content string, isNewFi
 	if err := tempFile.Close(); err != nil {
 		return nil, fmt.Errorf("close temp file: %w", err)
 	}
+	keepFileMode(tempPath, fullPath)
 
 	// Rename temp file to target (atomic on most filesystems)
 	if err := os.Rename(tempPath, fullPath); err != nil {
@@ -1373,7 +1374,9 @@ func (t *WriteFileTool) writeFile(fullPath, displayPath, content string, isNewFi
 		lines++ // Count last line without newline
 	}
 
-	action := "updated"
+	// "overwritten" is also what Write.confirm reports (applyPendingWrite), so
+	// the model reads the same word whether or not preview_mode staged it.
+	action := "overwritten"
 	if isNewFile {
 		action = "created"
 	}
@@ -1437,13 +1440,7 @@ func applyPendingEdit(toolCtx *ToolContext, pending *pendingEdit) (any, error) {
 		return nil, fmt.Errorf("close temp file: %w", err)
 	}
 
-	// Get file permissions from original file (or use default for new files)
-	info, _ := os.Stat(pending.fullPath)
-	if info != nil {
-		_ = os.Chmod(tempPath, info.Mode())
-	} else {
-		_ = os.Chmod(tempPath, 0644) // Default permissions for new files
-	}
+	keepFileMode(tempPath, pending.fullPath)
 
 	// Atomic rename
 	if err := os.Rename(tempPath, pending.fullPath); err != nil {
@@ -1473,6 +1470,7 @@ func applyPendingWrite(toolCtx *ToolContext, pending *pendingWrite) (any, error)
 	if err := tempFile.Close(); err != nil {
 		return nil, fmt.Errorf("close temp file: %w", err)
 	}
+	keepFileMode(tempPath, pending.fullPath)
 
 	if err := os.Rename(tempPath, pending.fullPath); err != nil {
 		return nil, fmt.Errorf("rename temp file: %w", err)

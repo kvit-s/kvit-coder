@@ -141,7 +141,7 @@ func New(opts Options) *UI {
 		structured:     opts.Structured,
 		history:        history,
 		historyFile:    historyFile,
-		ask:            termAsker{},
+		ask:            &termAsker{},
 		statePath:      opts.StatePath,
 		openSetup:      opts.OpenSetup,
 		openBrowser: func(url string) bool {
