@@ -113,6 +113,24 @@ func CatalogIDs() []string {
 	return ids
 }
 
+// HostedAt is the hosted provider whose address a row uses, given the row's
+// base_url: a row built by :setup has the provider's BaseURL, or its
+// MessagesURL for a model served over Claude's messages protocol. ok is false
+// for any other address, such as a local server or an endpoint named in
+// :setup as "Other endpoint".
+func HostedAt(baseURL string) (p Provider, ok bool) {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	for _, q := range Providers {
+		if q.Kind != Hosted {
+			continue
+		}
+		if strings.EqualFold(base, q.BaseURL) || strings.EqualFold(base, q.MessagesURL) {
+			return q, true
+		}
+	}
+	return Provider{}, false
+}
+
 // OtherProvider describes an endpoint the person named in :setup. name is
 // what they typed, baseURL the address, and keyEnv the variable for its key
 // (empty when it needs none).

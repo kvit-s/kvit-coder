@@ -565,6 +565,10 @@ func (e *StatusError) Error() string {
 	return fmt.Sprintf("API error %d: %s", e.Code, providerMessage(e.Body))
 }
 
+// ProviderMessage is the sentence an endpoint's error answer has for a
+// person, or the answer as it came when it has none; see providerMessage.
+func ProviderMessage(body []byte) string { return providerMessage(body) }
+
 // providerMessage is the sentence an error answer has for a person, where it
 // is JSON that has one, and otherwise the answer as it came. Providers put it
 // in error.message (OpenAI, Anthropic, OpenCode, llama.cpp), in error itself,

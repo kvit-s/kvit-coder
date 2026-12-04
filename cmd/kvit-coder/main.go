@@ -39,6 +39,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, `Usage: kvit-coder -p "prompt" [options]`)
 	fmt.Fprintln(os.Stderr, "       kvit-coder --benchmark [options]")
 	fmt.Fprintln(os.Stderr, "       kvit-coder acp [options]")
+	fmt.Fprintln(os.Stderr, "       kvit-coder auth status [--json] | kvit-coder auth login")
 	fmt.Fprintln(os.Stderr, "")
 	fmt.Fprintln(os.Stderr, "kvit-coder is a headless agent. Use kvit-coder-ui for interactive mode.")
 	fmt.Fprintln(os.Stderr, "")
@@ -53,6 +54,9 @@ func main() {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "acp" {
 		os.Exit(runACP(os.Args[2:]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "auth" {
+		os.Exit(runAuth(os.Args[2:]))
 	}
 
 	// Parse flags
