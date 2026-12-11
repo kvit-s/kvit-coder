@@ -269,6 +269,19 @@ func (t *SearchTool) Call(ctx context.Context, args json.RawMessage) (any, error
 
 		// Parse output (format is the same for both rg and grep with our options)
 		matches = parseSearchOutput(string(output), params.ContextLines)
+
+		// The tool printed lines but none could be read as a match. Saying
+		// "No matches found" here would tell the model something false, so
+		// say what came back instead.
+		if len(matches) == 0 {
+			if first := firstOutputLine(output); first != "" {
+				name := "grep"
+				if backend == backendRipgrep {
+					name = "rg"
+				}
+				return nil, fmt.Errorf("search failed: %s printed output that kvit-coder could not read as matches; first line: %q", name, first)
+			}
+		}
 	}
 	totalMatches := len(matches)
 
@@ -300,7 +313,10 @@ func (t *SearchTool) Call(ctx context.Context, args json.RawMessage) (any, error
 			startLine = 1
 		}
 		if t.config.Tools.Read.Enabled {
-			return fmt.Sprintf("Read {\"path\": \"%s\", \"start\": %d, \"limit\": 20}", file, startLine)
+			// Quote the path as JSON: a Windows path's backslashes written
+			// bare would make the example call invalid JSON.
+			quoted, _ := json.Marshal(file)
+			return fmt.Sprintf("Read {\"path\": %s, \"start\": %d, \"limit\": 20}", quoted, startLine)
 		}
 		return fmt.Sprintf("Shell {\"command\": \"cat -n %s | head -%d\"}", file, startLine+20)
 	}
@@ -372,7 +388,8 @@ func (t *SearchTool) Call(ctx context.Context, args json.RawMessage) (any, error
 				}
 				result["results_file"] = tempFile.Name()
 				if t.config.Tools.Read.Enabled {
-					result["hint"] = fmt.Sprintf("Full results: Read {\"path\": \"%s\"}", tempFile.Name())
+					quoted, _ := json.Marshal(tempFile.Name())
+					result["hint"] = fmt.Sprintf("Full results: Read {\"path\": %s}", quoted)
 				} else {
 					result["hint"] = fmt.Sprintf("Full results: %s", tempFile.Name())
 				}
@@ -387,13 +404,22 @@ func (t *SearchTool) Call(ctx context.Context, args json.RawMessage) (any, error
 	return result, nil
 }
 
-// searchWithRipgrep executes search using ripgrep
+// searchWithRipgrep executes search using ripgrep.
+//
+// --null ends each file name with a zero byte instead of ':' or '-', because
+// the parser cannot tell a separator from a colon or dash inside the path: on
+// Windows every absolute path has one after the drive letter
+// (C:\work\notes.md:2:text), so splitting at colons dropped every match and
+// Search answered "No matches found". --no-config keeps a user's ripgreprc
+// from changing the output format the parser depends on.
 func (t *SearchTool) searchWithRipgrep(ctx context.Context, pattern, searchPath, filePattern string, contextLines int) ([]byte, error) {
 	cmdArgs := []string{
+		"--no-config",                     // ignore RIPGREP_CONFIG_PATH: the format below is fixed
 		"-n",                              // line numbers
 		fmt.Sprintf("-C%d", contextLines), // context
 		"--no-heading",                    // each line is its own result
 		"--with-filename",                 // include filename
+		"--null",                          // zero byte after the file name (see above)
 	}
 
 	if filePattern != "" {
@@ -425,8 +451,10 @@ func (t *SearchTool) searchWithGrep(ctx context.Context, pattern, searchPath, fi
 		}
 		excludeStr := strings.Join(excludeParts, " ")
 
-		// Build find | xargs grep command
-		findCmd := fmt.Sprintf("find %q %s -type f -name %q -print 2>/dev/null | xargs grep -E -n -H -C%d -e %q 2>/dev/null || true",
+		// Build find | xargs grep command. -print0/-0 pass file names with
+		// spaces intact; -Z ends each file name in the output with a zero
+		// byte, as --null does for ripgrep.
+		findCmd := fmt.Sprintf("find %q %s -type f -name %q -print0 2>/dev/null | xargs -0 grep -E -n -H -Z -C%d -e %q 2>/dev/null || true",
 			searchPath, excludeStr, filePattern, contextLines, pattern)
 
 		cmd := exec.CommandContext(ctx, "sh", "-c", findCmd)
@@ -445,6 +473,7 @@ func (t *SearchTool) searchWithGrep(ctx context.Context, pattern, searchPath, fi
 		"-r",                              // recursive
 		"-n",                              // line numbers
 		"-H",                              // include filename
+		"-Z",                              // zero byte after the file name, as rg --null
 		fmt.Sprintf("-C%d", contextLines), // context
 	}
 	cmdArgs = append(cmdArgs, excludeArgs...)
@@ -454,8 +483,58 @@ func (t *SearchTool) searchWithGrep(ctx context.Context, pattern, searchPath, fi
 	return cmd.Output()
 }
 
-// parseSearchOutput parses grep/ripgrep output with context
-// Both tools use similar output format with -n -H -C options
+// firstOutputLine returns the first non-blank line of a search tool's output
+// other than the "--" group separator, cut to 200 bytes, for an error message.
+func firstOutputLine(output []byte) string {
+	for _, line := range strings.Split(string(output), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || line == "--" {
+			continue
+		}
+		if len(line) > 200 {
+			line = line[:200]
+		}
+		return line
+	}
+	return ""
+}
+
+// parseSearchLine splits one line of `rg --null` or `grep -Z` output. The
+// file name ends at the first zero byte; then come the line number and ':'
+// for a matching line or '-' for a context line, then the line's text. ok is
+// false for anything else: the "--" between groups, or a message such as
+// grep's "Binary file x matches".
+func parseSearchLine(line string) (file string, lineNum int, content string, isMatch, ok bool) {
+	nul := strings.IndexByte(line, 0)
+	if nul < 0 {
+		return "", 0, "", false, false
+	}
+	file, rest := line[:nul], line[nul+1:]
+	digits := 0
+	for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+		digits++
+	}
+	if digits == 0 || digits == len(rest) {
+		return "", 0, "", false, false
+	}
+	n, err := strconv.Atoi(rest[:digits])
+	if err != nil || n == 0 {
+		return "", 0, "", false, false
+	}
+	switch rest[digits] {
+	case ':':
+		isMatch = true
+	case '-':
+		isMatch = false
+	default:
+		return "", 0, "", false, false
+	}
+	return file, n, rest[digits+1:], isMatch, true
+}
+
+// parseSearchOutput parses `rg --null` / `grep -Z` output with context; both
+// produce the same format with the options searchWithRipgrep and
+// searchWithGrep pass.
 func parseSearchOutput(output string, contextLines int) []searchMatch {
 	var matches []searchMatch
 	var currentMatch *searchMatch
@@ -463,39 +542,13 @@ func parseSearchOutput(output string, contextLines int) []searchMatch {
 	var afterCount int
 
 	scanner := bufio.NewScanner(strings.NewReader(output))
+	// A minified file can put a whole bundle on one line; the default 64 KB
+	// limit would stop the scan there and drop every later match.
+	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 	for scanner.Scan() {
 		line := scanner.Text()
 
-		// Parse line format: file:line:content or file-line-content (context)
-		// Actual match uses : as separator, context uses -
-		var file string
-		var lineNum int
-		var content string
-		var isMatch bool
-
-		// Try to parse as match line (file:line:content)
-		parts := strings.SplitN(line, ":", 3)
-		if len(parts) >= 3 {
-			file = parts[0]
-			if n, err := strconv.Atoi(parts[1]); err == nil {
-				lineNum = n
-				content = parts[2]
-				isMatch = true
-			}
-		}
-
-		// If not a match, try context line (file-line-content)
-		if !isMatch && len(parts) < 3 {
-			dashParts := strings.SplitN(line, "-", 3)
-			if len(dashParts) >= 3 {
-				file = dashParts[0]
-				if n, err := strconv.Atoi(dashParts[1]); err == nil {
-					lineNum = n
-					content = dashParts[2]
-					isMatch = false
-				}
-			}
-		}
+		file, lineNum, content, isMatch, ok := parseSearchLine(line)
 
 		// Skip separator lines (--)
 		if line == "--" {
@@ -508,7 +561,7 @@ func parseSearchOutput(output string, contextLines int) []searchMatch {
 			continue
 		}
 
-		if lineNum == 0 {
+		if !ok {
 			continue // Couldn't parse line
 		}
 
