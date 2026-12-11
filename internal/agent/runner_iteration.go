@@ -69,10 +69,18 @@ func (r *Runner) handleFinalAnswer(
 		r.writer.Warn(fmt.Sprintf("empty response (%s)", finishReason))
 	}
 
-	// A reply that stopped before the work was done (it says what comes
-	// next, writes a call out as text, repeats itself, or was cut off) is
-	// answered with a nudge to go on rather than taken as the turn's end.
-	if r.nudgeUnfinished(finishReason, assistantMsg, state) {
+	// Under --until-done no reply without a tool call ends the turn: only
+	// Finish does. The model is told to go on, or to call Finish if it is
+	// done, until the nudges run out.
+	if r.cfg.Agent.UntilDone {
+		if r.nudgeUntilDone(finishReason, assistantMsg, state) {
+			return true // shouldContinue
+		}
+	} else if r.nudgeUnfinished(finishReason, assistantMsg, state) {
+		// A reply that stopped before the work was done (it says what
+		// comes next, writes a call out as text, repeats itself, or was
+		// cut off) is answered with a nudge to go on rather than taken as
+		// the turn's end.
 		return true // shouldContinue
 	}
 
@@ -332,6 +340,46 @@ func (r *Runner) nudgeUnfinished(finishReason string, msg *llm.Message, state *r
 	return true
 }
 
+// nudgeUntilDone answers a reply with no tool call under --until-done, where
+// only Finish ends the turn. Every such reply is answered with a nudge while
+// nudges remain, whatever it says; the reading of the reply only decides the
+// wording, so a call written as text is told to be made. When the nudges have
+// run out it records the reply, and the turn ends as unfinished.
+func (r *Runner) nudgeUntilDone(finishReason string, msg *llm.Message, state *runState) bool {
+	var names []string
+	if r.registry != nil {
+		names = r.registry.ToolCallNames()
+	}
+	v := classifyReply(msg.Content, finishReason, names)
+	if v.kind == replyAnswer {
+		v.evidence = shortenRunes(msg.Content, 60)
+	}
+	r.logger.Info("reply made no tool call before Finish",
+		zap.String("kind", v.describe()),
+		zap.String("evidence", v.evidence),
+		zap.Int("nudges", state.unfinishedNudges))
+	limit := r.cfg.Agent.UnfinishedNudgeLimit()
+	if state.unfinishedNudges >= limit {
+		state.unfinished = &v
+		if limit > 0 {
+			r.writer.Warn(fmt.Sprintf("no Finish call after %d nudges (%s); ending the turn unfinished", limit, untilDoneDescribe(v)))
+		}
+		return false
+	}
+	state.unfinishedNudges++
+	what := untilDoneDescribe(v)
+	if v.evidence != "" {
+		what += ": " + ui.SingleLine(v.evidence, 80)
+	}
+	r.writer.Warn(fmt.Sprintf("reply made no tool call (%s); telling the model to go on or call Finish (%d/%d)",
+		what, state.unfinishedNudges, limit))
+	state.messages = append(state.messages, llm.Message{
+		Role:    llm.RoleUser,
+		Content: untilDoneNudgeMessage(v),
+	})
+	return true
+}
+
 // ending names how the turn ended, from what the loop recorded on its way out.
 func (r *Runner) ending(result *RunResult, state *runState, maxIters int) (Ending, string) {
 	switch {
@@ -345,11 +393,20 @@ func (r *Runner) ending(result *RunResult, state *runState, maxIters int) (Endin
 		return EndBudget, fmt.Sprintf("%d iterations", maxIters)
 	case r.toolCtx != nil && r.toolCtx.AcceptedReport() != nil:
 		return EndReport, ""
+	case r.finishCalled():
+		return EndReport, "Finish"
 	case state.unfinished != nil:
 		limit := r.cfg.Agent.UnfinishedNudgeLimit()
 		end := EndUnfinished
 		if state.unfinished.kind == replyToolCallAsText {
 			end = EndToolCallAsText
+		}
+		if r.cfg.Agent.UntilDone {
+			what := untilDoneDescribe(*state.unfinished)
+			if limit == 0 {
+				return end, "no Finish call: " + what + "; agent.unfinished_nudges is 0"
+			}
+			return end, fmt.Sprintf("no Finish call after %d nudges: %s", limit, what)
 		}
 		if limit == 0 {
 			return end, "no tool call: " + state.unfinished.describe() + "; agent.unfinished_nudges is 0"
@@ -427,6 +484,22 @@ func (r *Runner) reportRepairBudget() int {
 		return config.DefaultReportRepairAttempts
 	}
 	return r.cfg.Tools.Report.MaxRepairAttempts
+}
+
+// finishCalled reports whether the model called Finish this turn.
+func (r *Runner) finishCalled() bool {
+	_, ok := r.toolCtx.Finished()
+	return ok
+}
+
+// finishOnFinish ends a --until-done turn on the model's Finish call: the
+// divider with the turn's timing, then the summary, printed where an answer is
+// printed, so -pq and --json carry it as they carry an answer.
+func (r *Runner) finishOnFinish(summary string, state *runState) {
+	totalTime := time.Since(state.requestStartTime)
+	r.writer.Divider(turnStatsMessage(state, totalTime))
+	r.writer.Assistant(summary)
+	r.recordTurnTimes(state, totalTime)
 }
 
 // finishOnReport ends a turn on an accepted report: the divider with the

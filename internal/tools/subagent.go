@@ -677,6 +677,9 @@ func FloorChildConfig(cfg *config.Config, maxIters int) *config.Config {
 	}
 	cp := *cfg
 	cp.Agent.MaxIterations = maxIters
+	// --until-done is the parent's: a child has no Finish tool, and ends on
+	// its answer, which is what the parent reads back.
+	cp.Agent.UntilDone = false
 	// A child answers its parent, not a person, so it owes no question
 	// about what to do next.
 	cp.Agent.AskNext = false

@@ -46,6 +46,9 @@ type turnOptions struct {
 	AgentFile  string
 	Yolo       bool
 	Structured bool
+	// UntilDone is --until-done: the turn ends only when the model calls
+	// Finish.
+	UntilDone bool
 
 	// Benchmark runs keep a sandbox of their own and an ephemeral session.
 	BenchmarkMode     string // the --benchmark value, empty when not benchmarking
@@ -207,6 +210,10 @@ func prepareTurn(opts turnOptions) (turn *preparedTurn, err error) {
 	// reports the default there and off here. The config file still supplies
 	// the mode and the limits (tools.report).
 	cfg.Tools.Report.Enabled = opts.Structured
+
+	// --until-done, like --structured, is per invocation only, so the same
+	// config file serves kvit-coder-ui's turns, which end on an answer.
+	cfg.Agent.UntilDone = opts.UntilDone
 
 	// A workspace the caller names replaces the config's, the way the
 	// directory a terminal run starts in is the workspace.

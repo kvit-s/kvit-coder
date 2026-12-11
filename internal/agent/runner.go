@@ -460,6 +460,14 @@ func (r *Runner) Run(ctx context.Context, rcfg RunConfig) (*RunResult, error) {
 			result.FinalMessages = state.messages
 			break
 		}
+
+		// Under --until-done, Finish is what ends the turn.
+		if summary, ok := r.toolCtx.Finished(); ok {
+			r.finishOnFinish(summary, state)
+			budgetExhausted = false
+			result.FinalMessages = state.messages
+			break
+		}
 	}
 
 	// Running out of iterations used to end the turn silently, with the model

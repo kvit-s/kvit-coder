@@ -113,7 +113,7 @@ See `internal/session/session.go` for the authoritative version of this.
 Tools are registered in `internal/tools/setup.go`. Adding one touches that file
 and the tool's own file. Registered names use dotted namespaces: `Read`, `Edit`,
 `Edit.confirm`, `Search`, `Shell`, `Shell.start`, `Shell.output`, `Observe.wait`,
-`Batch`, `Question`, `Web.search`, `Web.fetch`,
+`Batch`, `Question`, `Finish`, `Web.search`, `Web.fetch`,
 and `mcp.<server>.<tool>`.
 
 A **tool group** (`internal/tools/group.go`, configured under `tool_groups:`) is
@@ -142,11 +142,15 @@ next step, a call written as text, a repetition loop or a cut-off, and answers
 such a reply with a nudge to go on (`agent.unfinished_nudges`, default 3). The
 run's last line and exit status say how the turn ended (`docs/cli.md`, "How a
 turn ended"), and programs that run kvit-coder headless act on both. Why it
-exists is in `docs/unfinished-replies.md`. An ACP client that sends
-`_meta.kvit.askNext` adds a second check (`internal/agent/asknext.go`): a turn
-that wrote a file or ran a command that does more than look, and asked no
-question since, is told to ask what to do next before it may end, at most
-twice in a row.
+exists is in `docs/unfinished-replies.md`. Under `--until-done` (a flag only,
+never a config key, held in `cfg.Agent.UntilDone`) the reading decides only
+the nudge's wording: every reply with no tool call is nudged, and only a
+`Finish` call ends the turn (`internal/tools/finish.go`, `nudgeUntilDone` in
+`runner_iteration.go`). kvit-hub runs its write-ups this way. An ACP client
+that sends `_meta.kvit.askNext` adds a second check
+(`internal/agent/asknext.go`): a turn that wrote a file or ran a command that
+does more than look, and asked no question since, is told to ask what to do
+next before it may end, at most twice in a row.
 
 **Tool specs are sorted deterministically on purpose.** The prompt prefix must
 stay byte-identical between requests so the server-side cache keeps hitting. Do

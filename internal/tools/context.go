@@ -82,6 +82,10 @@ type ToolContext struct {
 	reportRepairs  int
 	mutated        bool
 	changed        bool
+	// finished is the summary the model gave when it called Finish
+	// (--until-done), and finishCalled whether it has.
+	finished     string
+	finishCalled bool
 
 	// work counts the calls this context has made that wrote a file or ran a
 	// shell command that does more than look (NoteWork). It is narrower than
@@ -456,6 +460,30 @@ func (tc *ToolContext) AcceptedReport() *report.Report {
 	tc.reportMu.Lock()
 	defer tc.reportMu.Unlock()
 	return tc.acceptedReport
+}
+
+// Finish records that the model called Finish, with its summary of the work.
+// Under --until-done that call, and nothing else, ends the turn; the loop reads
+// it after each round of tool calls, as it reads an accepted report.
+func (tc *ToolContext) Finish(summary string) {
+	if tc == nil {
+		return
+	}
+	tc.reportMu.Lock()
+	defer tc.reportMu.Unlock()
+	tc.finished = summary
+	tc.finishCalled = true
+}
+
+// Finished returns the summary the model gave Finish this turn, and whether it
+// called Finish at all.
+func (tc *ToolContext) Finished() (string, bool) {
+	if tc == nil {
+		return "", false
+	}
+	tc.reportMu.Lock()
+	defer tc.reportMu.Unlock()
+	return tc.finished, tc.finishCalled
 }
 
 // RecordReportRepair counts one rejected report and returns how many this turn

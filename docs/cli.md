@@ -23,6 +23,7 @@ are for; this file is the reference.
 | `-log <path>` | Log file (empty to disable) | `~/.kvit-coder/logs/kvit-coder.log` (`%USERPROFILE%\.kvit-coder\logs\kvit-coder.log` on Windows) |
 | `--json` | Structured JSON output to stderr | false |
 | `--structured` | End the turn with a structured report instead of prose (a validated JSON report; see `Report` in the tool list) | false |
+| `--until-done` | End the turn only when the model calls `Finish`; a reply with no tool call, whatever it says, is answered by telling the model to go on (see [Ending only on Finish](#ending-only-on-finish)). Cannot be combined with `--structured` | false |
 | `-s <name>` | Continue or create named session | - |
 | `-c` | Continue the most recent session | - |
 | `--compact` | Shorten the session's context now and exit without running a turn; needs `-s` or `-c` (see [compaction.md](compaction.md)) | false |
@@ -55,7 +56,9 @@ there is more to say:
 
 ```
 ended: answer
+ended: report (Finish)
 ended: unfinished (no tool call after 3 nudges: says what it will do next)
+ended: unfinished (no Finish call after 3 nudges: reads as an answer)
 ended: tool-call-as-text (no tool call after 3 nudges: tool call written as text)
 ended: budget (1000 iterations)
 ended: failed (llm call failed: API error 401: ...)
@@ -64,7 +67,7 @@ ended: failed (llm call failed: API error 401: ...)
 | `<how>` | Meaning | Exit status |
 |---|---|---|
 | `answer` | The model replied without a tool call, and the reply reads as its answer | 0 |
-| `report` | The model submitted a structured report (`--structured`) | 0 |
+| `report` | The model called the tool that ends the turn: `Report` under `--structured` (`ended: report`), `Finish` under `--until-done` (`ended: report (Finish)`) | 0 |
 | `cancelled` | The turn was stopped by ctrl-c, a signal, or `session/cancel` | 0 |
 | `timed-out` | The run's own time budget expired (benchmark runs) | 0 |
 | `failed` | A model call failed, or the endpoint answered with nothing usable | 1 |
@@ -85,8 +88,26 @@ it as the answer, kvit-coder checks whether the reply is one of these:
 - it holds a tool call written as text: function-call markup such as
   `<function_calls>` or `<invoke name=…>`, a chat-template header such as
   `to=functions.Shell`, or a JSON call naming one of the run's tools;
+- it holds shell commands written out as plain lines among the model's own
+  planning: at least two lines outside any code block that are commands
+  (`head -c 2200 live.md`, `./build/hub.exe day frames --day 2026-12-08`),
+  in a reply that also has words of a model planning its call, such as
+  "emit", "proceed" or "final command". A command shown to the person in a
+  code block does not count;
+- it tells itself to make the call instead of making it: "Now output ONLY the
+  tool call.", "Emit.", "emit now", "So include tool call.", "Proceed Read
+  note-02.", "Now send tool." (one such sentence in a reply of up to 400
+  characters, three in a longer one);
 - it repeats the same few sentences over and over;
 - the endpoint reports it cut off by the output limit or otherwise incomplete.
+
+Before the last sentence is read, what can trail it is set aside: emoji, a
+stray superscript digit, and words in another script than the reply, so that
+"… now reading the detailed evidence for each block. یه لحظه." is read by its
+English sentence. A reply of one short line with no sentence in it and nothing
+closing it, and without "now" or "next", is taken as an answer whatever its
+first word: it is a title, a commit subject or a label, such as "Pushing code
+to GitHub", that a program asked for.
 
 When it is, kvit-coder does not end the turn. It adds a short message from
 itself to the conversation, in a `<system-reminder>` block, saying the reply
@@ -116,6 +137,76 @@ patterns is taken for the answer, as every reply without a call was before.
 unfinished turn (`ended before the work was done: …`), as it does for a turn
 that ran out of iterations or was cancelled. `kvit-coder acp` gives it in the
 `session/prompt` answer's `_meta.kvit.ended` and `_meta.kvit.endedDetail`.
+
+### Ending only on Finish
+
+The check above reads the wording of a reply, so a stop worded unlike any of
+its patterns still ends the turn as `answer`. For a job whose result is files,
+where a program starts kvit-coder and looks at the files afterwards, the
+wording does not matter, and `--until-done` takes it out of the decision: the
+turn ends when the model says it is done by calling `Finish`, and not before.
+
+```
+kvit-coder -s write-up-20261208 --yolo --until-done -p "Read flow-prompt.md and produce the report for 2026-12-08."
+```
+
+In such a run:
+
+- **The model has one more tool, `Finish`**, which takes one argument,
+  `summary`: what it did, where the results are, and anything left undone and
+  why. A call with an empty summary is refused with the reason, and the turn
+  goes on.
+- **The model is told at the start how the turn ends.** The system prompt's
+  line about replies without a tool call becomes "Your turn ends only when you
+  call Finish. A reply with no tool call does not end it: you are told to go
+  on. Until the task is done, make a tool call in every reply: saying what you
+  will do next does not do it." The tool's own section says to call Finish
+  once, on its own, when the task is done or cannot be done, and that after
+  four replies in a row without a call the turn is recorded as stopped (the
+  number follows `agent.unfinished_nudges`).
+- **A reply with no tool call never ends the turn**, whatever it says,
+  including a reply that reads as a finished answer. kvit-coder adds this
+  message and sends the conversation again:
+
+  ```
+  <system-reminder>
+  Your last reply made no tool call, so nothing ran. This turn ends only when you call Finish; a reply without a tool call does not end it. If the task is not done, make the next tool call now. If it is done, call Finish with your summary.
+  </system-reminder>
+  ```
+
+  When the reply held a call written as text, or was cut off, the first
+  sentence says so instead. A warning line on standard error says each time:
+
+  ```
+  [warn] reply made no tool call (reads as an answer: Done — the report is written.); telling the model to go on or call Finish (1/3)
+  ```
+
+- **It does this up to `agent.unfinished_nudges` times in a row** (3 unless
+  the config says otherwise), and the count starts again after each reply that
+  makes a tool call. When the model is still not calling tools after the last
+  of them, the turn ends `unfinished` (or `tool-call-as-text` when the last
+  reply held a call written as text), exit status 3:
+  `ended: unfinished (no Finish call after 3 nudges: reads as an answer)`.
+- **A `Finish` call ends the turn** `report`, exit status 0, with the last
+  line `ended: report (Finish)`. The summary is printed where an answer is
+  printed: on standard output, alone under `-pq`, and as the answer in the
+  `--json` document.
+- The other endings are as in any run: `budget` (exit 3), `failed` (exit 1),
+  `cancelled` (exit 0).
+
+`--until-done` cannot be combined with `--structured`, whose `Report` tool
+also ends the turn; given both, kvit-coder prints why and exits with status 2
+before starting the turn. It is not a config key: `kvit-coder-ui` runs its
+turns from the same config file, and a person reading the answer has no use
+for it.
+
+To go on after exit status 3, start the same session again with the same flag,
+for example `kvit-coder -s write-up-20261208 --yolo --until-done -p "Go on."`.
+The session has the whole conversation and a notice that the last turn ended
+before the work was done. Pass `--until-done` on every turn of such a session:
+a turn without it has no `Finish` tool and another system prompt, so the model
+is told something else about how its turn ends, and the first request after
+the switch is not served from the endpoint's prompt cache.
 
 ### kvit-coder acp
 

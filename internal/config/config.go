@@ -289,6 +289,14 @@ type AgentConfig struct {
 	// the first one, still reporting it as unfinished (docs/cli.md).
 	UnfinishedNudges *int `yaml:"unfinished_nudges"`
 
+	// UntilDone is set by --until-done for one headless run, never by the
+	// file: the turn ends only when the model calls Finish, and a reply with
+	// no tool call, whatever it says, is answered by telling the model to go
+	// on, up to UnfinishedNudgeLimit replies in a row. A config file cannot
+	// turn it on, because kvit-coder-ui runs its turns from the same file and
+	// a person reading an answer has no use for it.
+	UntilDone bool `yaml:"-"`
+
 	// AskNext holds a turn that wrote files or ran a command that does more
 	// than look to ending with a question about what to do next: a reply with
 	// no tool call that ends such a turn without one is answered with a

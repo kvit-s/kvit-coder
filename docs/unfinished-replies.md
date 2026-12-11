@@ -102,16 +102,112 @@ reply, which is why asking again recovers it. Every response had status
 kvit-coder was not dropping part of an answer. The endpoint reports temperature 1
 and top_p 1 on every response, so each reply is a fresh sample.
 
+### The two model rows compared
+
+The replays above gave `muse-spark-1.2-contributor` too few samples to compare
+with 1.3. Late on 10 December 2026 the thirty-file task was run six times with
+each model, at effort `high` on the same endpoint, with `--until-done` (so a
+stop could not end a run early and every reply was counted) and the same six
+sets of notes for both models. A stop is a reply with no tool call before all
+30 lines were written; the task's prompt and the system prompt were otherwise
+as in the runs above.
+
+| Model | Runs | Model replies | Stops | Stop rate (95% interval) | Runs right | Mean run time |
+|---|---:|---:|---:|---|---:|---:|
+| `muse-spark-1.2-contributor` | 6 | 375 | 0 | under 1 in 126 | 6 of 6 | 112 s |
+| `muse-spark-1.3-contributor` | 6 | 394 | 19 | 1 in 21 (1 in 32 to 1 in 13) | 6 of 6 | 188 s |
+
+"Runs right" means all 30 lines of `summary.md` correct and the number of blue
+shipments stated in the `Finish` summary. Every run ended `ended: report
+(Finish)` with exit status 0, and no run had two stops in a row: after each
+nudge the model made the call. 1.3's stops cost it about four more replies per
+run, and several of them were long (five between 16 KB and 25 KB of the
+model's reasoning), which is most of the difference in run time. All 19 came
+within the first eleven of the thirty notes.
+
+The 19 stops have the shapes listed at the top of this page: a sentence about
+the next step, often followed by words from other languages ("difícil?",
+"yönetimi?", "hindi ko alam kung bakit…", "денежная?"), emoji or a stray
+number, and the model's reasoning about how to send its call ("Need to keep
+pairing. Let's send Write."). Three of them were worded unlike anything the
+check looked for, and would have ended a run without `--until-done` as
+`answer`: two short ones in which the model told itself to make the call
+("So include tool call. … Proceed Read note-02.", "So include Read. денежная?
+Just do it.они", the Russian letters glued to the full stop) and 4 KB of the
+same ("Now send tool. … Sending tool now. … End."). The check now reads that
+kind of sentence too (see below), and recognises all 19.
+
+1.3's rate here, one stop in 21 replies, agrees with the one in 33 measured
+earlier the same day on this task (4 in 133, an interval of 1 in 85 to 1 in
+13). 1.2 did not stop once. On this task and this evening, 1.2 finished the
+same work correctly in fewer replies and less time; whether that holds for the
+write-ups, which are longer and use more tools, was not measured.
+
+### Two replies the check missed
+
+On the evening of 10 December 2026, with kvit-coder 0.7.4 and the check
+described below, the two write-ups still missing (8 and 9 December) were run
+again. Both ended `ended: answer` with exit status 0 and no report, on replies
+the check took for answers:
+
+| Day | Last reply | Why it was taken for an answer |
+|---|---|---|
+| 8 December | 36 KB of the model's planning: a Shell command of about twenty lines written out as plain lines (`mkdir -p "$S"`, `head -c 2200 …/live.md`, `sed -n '1962,2055p' …`, `./build/hub.exe day frames --day 2026-12-08 …`), then "Good. Emit with timeout 120. … This reasoning is getting long – emit now. … Good. Emit." | no call markup, no chat-template header and no JSON; "Emit." matched no sentence pattern |
+| 9 December | "I’ve mapped the day’s shape — from day-job checks to evening builds — now reading the detailed evidence for each block. یه لحظه." | the two Persian words at the end ("one moment") were read as the last sentence |
+
+The check now reads both. Shell commands written as plain lines, at least two
+of them outside any code block, in a reply that also has words of the model
+planning its call ("emit", "proceed", "final command"), count as a tool call
+written as text. A sentence or clause that is only "emit", "emit now" or "emit
+with timeout N" counts as the model talking about its call. Words at the end of
+a reply in another script than the rest of it are set aside before the last
+sentence is read. The two replies are test cases in
+`internal/agent/until_done_test.go`.
+
+The same evening's thirty-file runs added a third kind, the model telling
+itself to make the call without the article an answer would use ("So include
+tool call.", "Proceed Read note-02.", "Now send tool."): one such sentence in a
+reply of up to 400 characters, or three in a longer one, now counts as the
+model talking about its call.
+
+Five more replies the check would have missed in 0.7.4 is the reason for
+`--until-done` (below): a stop can be worded in more ways than any list of
+patterns covers.
+
+### Titles taken for progress notes
+
+Checking these readings against every reply that ended a turn in the sessions
+at hand (1,684: 262 from kvit-hub's write-ups, gathers and deep dives on the
+Windows PC since 20 November, and 1,422 on the development machine, most of
+them short requests from Kvit Works for a title, a summary or a commit
+subject) showed a fault in the check as 0.7.4 shipped it. A title led by a verb
+in -ing, such as "Prompting Consistency Investigation" or "Pushing code to
+GitHub", was read as a progress note. On 10 December one title request was
+told to go on three times, ran shell commands to satisfy the nudges, and ended
+`unfinished` with exit status 3.
+
+A reply of one short line with no sentence in it, nothing closing it, and no
+"now" or "next" is now taken as an answer. Every reply that stopped a job
+half-way in these sessions ended in a full stop, a stray mark or call markup,
+so none of them is affected. Over the 1,684 replies, the readings of this
+version flag 95 where 0.7.4 flagged 170: the two replies of the table above
+are added, 77 titles and labels are no longer flagged, and all 67 stops in
+kvit-hub's sessions still are. Of the 28 still flagged on the development
+machine, 14 are answers in JSON to programs that asked for JSON, and the
+other 14 are interactive replies from October and November; a wrong reading
+there costs one more request.
+
 ## Conclusion
 
-The rate at which this model stops without a call rose about seventy-fold
-between the morning of 8 December and the morning of 9 December 2026, and the
-same rate appears on a task unrelated to the job. Its cause is on the model's
-side: the model served under this name, its serving, or the way the endpoint
-turns its tool-call syntax into calls. The signs in the stopped replies (stray
-tokens from other languages and the model's call syntax coming out as text)
-fit a change there. Nothing measured here says when or whether it will change
-back.
+The rate at which `muse-spark-1.3-contributor` stops without a call rose
+about seventy-fold between the morning of 8 December and the morning of 9
+December 2026, and the same rate appears on a task unrelated to the job. Its
+cause is on the model's side: the model served under this name, its serving,
+or the way the endpoint turns its tool-call syntax into calls. The signs in the
+stopped replies (stray tokens from other languages and the model's call syntax
+coming out as text) fit a change there. `muse-spark-1.2-contributor`, on the
+same endpoint the same evening, did not stop once in 375 replies. Nothing
+measured here says when or whether 1.3 will change back.
 
 ## What kvit-coder does
 
@@ -130,6 +226,16 @@ finished turns for answers and recognises all nine turns that stopped early. It
 can still be wrong both ways: a progress note worded unlike any of the patterns
 is taken for an answer, and an answer that ends on a sentence about the next
 step costs one more request.
+
+A caller that does not need the answer's wording, such as a job whose result
+is files, can take the reading out of the decision with `--until-done`
+([cli.md](cli.md#ending-only-on-finish)). The model is then given a `Finish`
+tool and told that only a call to it ends the turn; every reply without a
+tool call, an answer included, is answered with the same kind of nudge, and
+after `agent.unfinished_nudges` of them in a row the turn ends `unfinished`
+with exit status 3. A model that stops without a call is therefore never
+taken to have finished, whatever its reply says, at the cost of one more
+request when it writes its answer as text before calling `Finish`.
 
 From this version, each model call in the log has its `finish_reason`, and any
 part of a response the client could not read is logged as `skipped`, so the

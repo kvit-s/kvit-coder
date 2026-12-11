@@ -78,6 +78,7 @@ func main() {
 	compactFocus := flag.String("focus", "", "with --compact: what the summaries should concentrate on")
 	jsonOutput := flag.Bool("json", false, "output structured JSON messages to stderr")
 	structured := flag.Bool("structured", false, "end the turn with a structured report instead of prose (see docs/structured-reports.md)")
+	untilDone := flag.Bool("until-done", false, "end the turn only when the model calls Finish; a reply with no tool call is answered by telling it to go on (see docs/cli.md)")
 	showVersion := flag.Bool("version", false, "show version information and exit")
 
 	// Benchmark flags
@@ -305,6 +306,13 @@ func main() {
 		os.Exit(1)
 	}
 
+	// --until-done ends the turn on Finish and --structured on Report: one
+	// turn cannot have two tools that each claim to end it.
+	if *untilDone && *structured {
+		fmt.Fprintln(os.Stderr, "--until-done cannot be used with --structured: under --until-done the turn ends on Finish, not Report")
+		os.Exit(2)
+	}
+
 	// --compact works on an existing session, which it must be told.
 	if *compactOnly && *sessionName == "" && !*continueLast {
 		fmt.Fprintln(os.Stderr, "--compact needs a session: -s <name> or -c")
@@ -339,6 +347,7 @@ func main() {
 		AgentFile:         *agentFile,
 		Yolo:              *yolo,
 		Structured:        *structured,
+		UntilDone:         *untilDone,
 		BenchmarkMode:     *benchmarkMode,
 		HaystackEnabled:   *benchHaystack != "",
 		ThinkbenchEnabled: thinkbenchEnabled,

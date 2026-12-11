@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -281,5 +282,129 @@ func TestHeadlessRunChoosesItsProjectInstructions(t *testing.T) {
 		if strings.Contains(first, c.deny) {
 			t.Errorf("%v: the prompt has %q: %q", c.args, c.deny, first)
 		}
+	}
+}
+
+// systemText is the system message of the n-th request.
+func (e *scriptedEndpoint) systemText(n int) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	msgs, _ := e.requests[n]["messages"].([]any)
+	for _, raw := range msgs {
+		m, _ := raw.(map[string]any)
+		if m["role"] == "system" {
+			text, _ := m["content"].(string)
+			return text
+		}
+	}
+	return ""
+}
+
+// The replies that ended write-ups on 10 December 2026, as the stand-in model
+// sends them under --until-done: words after the last sentence in another
+// script, the model's planning with commands as plain lines, then a reply that
+// reads as a finished answer. None ends the turn; Finish does, with exit
+// status 0, and its summary is the answer on stdout.
+func TestHeadlessUntilDoneEndsOnlyOnFinish(t *testing.T) {
+	f := newACPFixture(t, "")
+	f.write(t, "notes.txt", "the launch code is 1234\n")
+	f.endpoint.script(
+		textReply("I’ve mapped the day’s shape — from day-job checks to evening builds — now reading the detailed evidence for each block. یه لحظه."),
+		textReply("Final command (assembled):\n\nexport PATH=\"/usr/bin:$PATH\"\nhead -c 2200 \"notes.txt\"\n\nGood. Emit."),
+		toolReply("call_read", "Read", map[string]any{"path": "notes.txt"}),
+		textReply("The launch code is 1234."),
+		toolReply("call_finish", "Finish", map[string]any{"summary": "The launch code in notes.txt is 1234."}),
+	)
+
+	run := runHeadless(t, f, "-s", "until-done", "--until-done", "-p", "What is the launch code in notes.txt?")
+
+	if run.code != 0 {
+		t.Fatalf("exit status %d, want 0\nstderr:\n%s", run.code, run.stderr)
+	}
+	if got, want := run.lastLine(), "ended: report (Finish)"; got != want {
+		t.Errorf("last line %q, want %q", got, want)
+	}
+	if !strings.Contains(run.stdout, "The launch code in notes.txt is 1234.") {
+		t.Errorf("stdout does not have Finish's summary:\n%s", run.stdout)
+	}
+	if n := f.endpoint.requestCount(); n != 5 {
+		t.Fatalf("%d requests, want 5\nstderr:\n%s", n, run.stderr)
+	}
+	for _, n := range []int{1, 2, 4} {
+		if got := f.endpoint.lastUserText(n); !strings.Contains(got, "This turn ends only when you call Finish") {
+			t.Errorf("request %d does not tell the model to go on or call Finish: %q", n, got)
+		}
+	}
+	if got := f.endpoint.lastUserText(2); !strings.Contains(got, "wrote a tool call out as text") {
+		t.Errorf("the third request does not say the commands were text: %q", got)
+	}
+	// What the model is told at the start: Finish among the tools, and the
+	// rule in the system prompt.
+	first := f.endpoint.requests[0]
+	if names := requestedToolNames(first); !slices.Contains(names, "Finish") {
+		t.Errorf("Finish is not among the tools: %v", names)
+	}
+	sys := f.endpoint.systemText(0)
+	if !strings.Contains(sys, "Your turn ends only when you call Finish") ||
+		strings.Contains(sys, "A reply with no tool call ends your turn") {
+		t.Errorf("the system prompt does not say the turn ends on Finish")
+	}
+	if !strings.Contains(sys, "### Finish") || !strings.Contains(sys, "after 4 such replies in a row") {
+		t.Errorf("the system prompt has no Finish section")
+	}
+}
+
+// Without Finish the run ends unfinished, with exit status 3, even when every
+// reply reads as an answer; the session records the ending.
+func TestHeadlessUntilDoneWithoutFinishExitsThree(t *testing.T) {
+	f := newACPFixture(t, "")
+	for range 4 {
+		f.endpoint.script(textReply("Done — the report is written to reports/2026-12-08/report.md."))
+	}
+
+	run := runHeadless(t, f, "-s", "no-finish", "--until-done", "-p", "Write the report.")
+
+	if run.code != exitUnfinished {
+		t.Fatalf("exit status %d, want %d\nstderr:\n%s", run.code, exitUnfinished, run.stderr)
+	}
+	if got, want := run.lastLine(), "ended: unfinished (no Finish call after 3 nudges: reads as an answer)"; got != want {
+		t.Errorf("last line %q, want %q", got, want)
+	}
+	if n := f.endpoint.requestCount(); n != 4 {
+		t.Errorf("%d requests, want 4", n)
+	}
+	history, err := os.ReadFile(filepath.Join(f.home, ".kvit-coder", "sessions", "no-finish", "history.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(history), `ended before the work was done: no Finish call after 3 nudges`) {
+		t.Errorf("the history has no notice of the unfinished ending")
+	}
+}
+
+// Without --until-done there is no Finish tool and the system prompt keeps its
+// usual rule, so a caller that does not ask gets the run it had.
+func TestHeadlessWithoutUntilDoneHasNoFinish(t *testing.T) {
+	f := newACPFixture(t, "")
+	f.endpoint.script(textReply("Done."))
+
+	run := runHeadless(t, f, "-p", "Say done.")
+
+	if run.code != 0 {
+		t.Fatalf("exit status %d\n%s", run.code, run.stderr)
+	}
+	if names := requestedToolNames(f.endpoint.requests[0]); slices.Contains(names, "Finish") {
+		t.Errorf("Finish is among the tools without --until-done: %v", names)
+	}
+}
+
+func TestHeadlessUntilDoneRefusesStructured(t *testing.T) {
+	f := newACPFixture(t, "")
+	run := runHeadless(t, f, "--until-done", "--structured", "-p", "Say done.")
+	if run.code != 2 || !strings.Contains(run.stderr, "--until-done cannot be used with --structured") {
+		t.Errorf("exit status %d, stderr:\n%s", run.code, run.stderr)
+	}
+	if n := f.endpoint.requestCount(); n != 0 {
+		t.Errorf("%d requests, want none", n)
 	}
 }

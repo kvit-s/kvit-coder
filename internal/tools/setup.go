@@ -211,6 +211,13 @@ func SetupRegistry(sc SetupConfig) *Registry {
 		debug(fmt.Sprintf("Enabled tool: %s", reportTool.Name()))
 	}
 
+	// --until-done: the turn ends only on this call.
+	if cfg.Agent.UntilDone {
+		finishTool := NewFinishTool(cfg, toolCtx)
+		registry.Enable(finishTool)
+		debug(fmt.Sprintf("Enabled tool: %s", finishTool.Name()))
+	}
+
 	// Subagent delegates to a child loop with a filtered registry. Like
 	// Batch it dispatches through the registry that holds it, so it is
 	// registered first and given the registry once everything else is in.

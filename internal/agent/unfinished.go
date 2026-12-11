@@ -111,10 +111,13 @@ func classifyReply(content, finishReason string, toolNames []string) replyVerdic
 	if ev := toolCallMarkup(stripCode(text), toolNames); ev != "" {
 		return replyVerdict{replyToolCallAsText, ev}
 	}
+	if ev := commandsAsText(text); ev != "" {
+		return replyVerdict{replyToolCallAsText, ev}
+	}
 	if ev := repeatedSentence(text); ev != "" {
 		return replyVerdict{replyRepeats, ev}
 	}
-	if ev := announcesNextStep(text); ev != "" {
+	if ev := announcesNextStep(text, toolNames); ev != "" {
 		return replyVerdict{replyAnnounces, ev}
 	}
 	return replyVerdict{kind: replyAnswer}
@@ -140,6 +143,35 @@ func nudgeMessage(v replyVerdict) string {
 	return "<system-reminder>\n" + what +
 		" If the task is not finished, go on: make the next tool call now." +
 		" If it is finished, reply with your final answer.\n</system-reminder>"
+}
+
+// untilDoneDescribe is describe for a --until-done turn, where a reply that
+// reads as an answer is also one that did not call Finish.
+func untilDoneDescribe(v replyVerdict) string {
+	if v.kind == replyAnswer {
+		return "reads as an answer"
+	}
+	return v.describe()
+}
+
+// untilDoneNudgeMessage is what the model is told after a reply with no tool
+// call under --until-done. It says the same thing whatever the reply was,
+// because the reply's wording does not decide anything in this mode; only a
+// call written as text gets a sentence of its own, since the model meant to
+// make it.
+func untilDoneNudgeMessage(v replyVerdict) string {
+	what := "Your last reply made no tool call, so nothing ran."
+	switch v.kind {
+	case replyToolCallAsText:
+		what = "Your last reply wrote a tool call out as text (" + v.evidence + "). " +
+			"Text is not run, so nothing happened. Make that call now as a real tool call."
+	case replyCutOff:
+		what = "Your last reply was cut off by the output limit before it made a tool call, so nothing ran."
+	}
+	return "<system-reminder>\n" + what +
+		" This turn ends only when you call Finish; a reply without a tool call does not end it." +
+		" If the task is not done, make the next tool call now." +
+		" If it is done, call Finish with your summary.\n</system-reminder>"
 }
 
 // --- tool calls written as text ----------------------------------------------
@@ -224,6 +256,93 @@ func quoteAround(text string, start, end int) string {
 	return strings.Join(strings.Fields(text[from:to]), " ")
 }
 
+// --- shell commands written as plain lines ------------------------------------
+
+// commandsAsText returns a description of the shell commands a reply wrote out
+// as plain lines, outside any code block, among its own planning, or "" when
+// it did not. A reply of 8 December 2026 was 36 KB of the model's planning,
+// with the twenty-odd lines of the Shell command it meant to run written out
+// in the middle ("mkdir -p \"$S\"", "head -c 2200 …", "./build/hub.exe day
+// frames …") and no call made. An answer that shows the person a command puts
+// it in a code block; this needs two command lines outside one, and words of
+// the model planning its next step, before it calls a reply anything but an
+// answer.
+func commandsAsText(text string) string {
+	prose := fencedCode.ReplaceAllString(text, "\n")
+	var commands []string
+	var rest strings.Builder
+	for _, line := range strings.Split(prose, "\n") {
+		if isCommandLine(line) {
+			commands = append(commands, strings.TrimSpace(line))
+			continue
+		}
+		rest.WriteString(line)
+		rest.WriteString("\n")
+	}
+	if len(commands) < 2 {
+		return ""
+	}
+	others := normalizeSentence(rest.String())
+	if !planningTalk.MatchString(others) {
+		return ""
+	}
+	last := lastSentence(lastParagraph(rest.String()))
+	if strings.HasSuffix(strings.TrimRight(last, ` )"'”’*_`), "?") || userFacing.MatchString(normalizeSentence(last)) {
+		return ""
+	}
+	return fmt.Sprintf("%d shell commands as plain lines, the first %q", len(commands), shortenRunes(commands[0], 50))
+}
+
+var (
+	// shellCommandWords are the programs a command line starts with, in the
+	// lower case a command has and the first word of a sentence does not.
+	shellCommandWords = map[string]bool{
+		"cd": true, "ls": true, "dir": true, "cat": true, "head": true, "tail": true, "sed": true,
+		"awk": true, "grep": true, "rg": true, "find": true, "echo": true, "printf": true,
+		"mkdir": true, "rm": true, "cp": true, "mv": true, "touch": true, "wc": true, "sort": true,
+		"uniq": true, "cut": true, "tr": true, "xargs": true, "diff": true, "chmod": true,
+		"tar": true, "unzip": true, "export": true, "set": true, "git": true, "go": true,
+		"python": true, "python3": true, "py": true, "node": true, "npm": true, "npx": true,
+		"pip": true, "curl": true, "wget": true, "jq": true, "pwsh": true, "powershell": true,
+		"cmd": true, "make": true, "cargo": true, "type": true, "test": true,
+	}
+	// A cmdlet: Get-Content, Select-String.
+	cmdletWord = regexp.MustCompile(`^(?:Get|Set|New|Remove|Select|Copy|Move|Test|Invoke|Start|Stop|Write|Out|Measure|Sort|ForEach|Where)-[A-Z][A-Za-z]+$`)
+	// A program named by its path or held in a variable: ./build/hub.exe,
+	// /c/Python313/python.exe, C:\tools\x.exe, $PY.
+	programPath = regexp.MustCompile(`^(?:\.{1,2}[/\\]|~/|/[A-Za-z]|[A-Za-z]:[/\\]|\$\{?[A-Za-z_])`)
+	// NAME=value, a shell assignment.
+	shellAssignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=\S`)
+	// What a command's arguments have and a sentence's words mostly do not.
+	shellPunct = regexp.MustCompile(`(?:^|\s)--?[A-Za-z0-9]|[|<>$=/\\"'*]|&&`)
+	// Words of a model planning its own next call, as its reasoning does when
+	// it spills into the reply. "I'll" and "let me" are left out: an answer
+	// that lists the commands it ran says them too ("so I'll leave it there").
+	planningTalk = regexp.MustCompile(`\b(?:emit|emitting|proceed|hmm+|tool call|recipient|final command|i (?:also )?reali[sz]e)\b`)
+)
+
+// isCommandLine reports whether a line is a shell command on its own: it
+// starts with a program or an assignment, and its arguments look like a
+// command's.
+func isCommandLine(line string) bool {
+	line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "$ "))
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return false
+	}
+	first := fields[0]
+	if shellAssignment.MatchString(first) {
+		return true
+	}
+	if !shellCommandWords[first] && !cmdletWord.MatchString(first) && !programPath.MatchString(first) {
+		return false
+	}
+	if len(fields) < 2 {
+		return false
+	}
+	return shellPunct.MatchString(strings.Join(fields[1:], " "))
+}
+
 // --- repetition ---------------------------------------------------------------
 
 // repeatedSentence returns the sentence a reply repeats most, with its count,
@@ -287,6 +406,11 @@ var (
 	// when its reasoning spills into its answer ("Now output ONLY the tool
 	// call."). Checked on the whole last paragraph.
 	callTalk = regexp.MustCompile(`\b(?:now|i'll|i will|let me|must|need to|should|time to)\s+(?:only\s+)?(?:output|emit|make|issue|send|produce|write)\b[^.\n]{0,40}\b(?:tool|function) call`)
+	// "Emit.", "emit now", "Emit with timeout 120.": the model telling itself
+	// to make the call, as a sentence or a clause of its own, which is how the
+	// reply of 8 December 2026 ended. An answer uses "emit" with an object
+	// ("the compiler emits a warning"), not as a sentence.
+	emitTalk = regexp.MustCompile(`(?:^|[.!?;:—–]\s*|\s-\s+)emit(?:\s+(?:it|now|this|that|the (?:tool |shell )?(?:call|command)|with timeout \d+))*(?:[.!]|$)`)
 
 	// Weak signs, enough only in a short reply: a sentence that is a fragment
 	// led by a verb in -ing ("Working through the remaining blocks"), or says
@@ -304,8 +428,9 @@ var (
 // next, or "" when the reply reads as an answer. A stray superscript digit at
 // the very end (two replies in December 2026 ended in "⁶") counts as a sign in
 // a short reply: it is what is left when a call the model began is lost.
-func announcesNextStep(text string) string {
+func announcesNextStep(text string, toolNames []string) string {
 	body, stray := trimStrayTail(text)
+	body = trimForeignTail(body)
 	if body == "" {
 		return ""
 	}
@@ -318,8 +443,16 @@ func announcesNextStep(text string) string {
 	if strings.HasSuffix(strings.TrimRight(last, ` )"'”’*_`), "?") || userFacing.MatchString(l) {
 		return ""
 	}
-	if callTalk.MatchString(normalizeSentence(paragraph)) {
+	if labelShaped(body, stray) {
+		return ""
+	}
+	if ev := selfCallTalk(body, toolNames); ev != "" {
+		return ev
+	}
+	if np := normalizeSentence(paragraph); callTalk.MatchString(np) {
 		return shortenRunes(strings.TrimSpace(paragraph), 80)
+	} else if loc := emitTalk.FindStringIndex(np); loc != nil {
+		return quoteAround(np, loc[0], loc[1])
 	}
 	// The step often follows a dash: "Collection looks complete — now pulling
 	// the summaries." Each clause is read as if it began the sentence.
@@ -353,6 +486,80 @@ func announcesNextStep(text string) string {
 		}
 	}
 	return ""
+}
+
+// labelShaped reports whether a reply is one short line with nothing closing
+// it and no sentence inside it: no full stop, no other closing punctuation, no
+// stray mark, and no "now" or "next". That is a title, a commit subject or a label, which a program
+// asked for and the model gave. Without this, a title such as "Prompting
+// Consistency Investigation" read as a progress note led by a verb in -ing:
+// on 10 December 2026 one such title request was told to go on three times,
+// ran shell commands to satisfy the nudges, and ended unfinished. Every reply
+// that stopped a job half-way, in the write-ups, the gathers and the trials of
+// November and December 2026, ended in a full stop, a stray mark or call
+// markup.
+func labelShaped(body string, stray bool) bool {
+	if stray || strings.Contains(body, "\n") || utf8.RuneCountInString(body) > 100 || sentenceStop.MatchString(body) {
+		return false
+	}
+	end := strings.TrimRight(body, ` )]"'”’*_`)
+	if end == "" {
+		return false
+	}
+	r, _ := utf8.DecodeLastRuneInString(end)
+	if strings.ContainsRune(".!?…:;,—–-", r) {
+		return false
+	}
+	return !nowOrNext.MatchString(normalizeSentence(body))
+}
+
+var (
+	nowOrNext = regexp.MustCompile(`\b(?:now|next)\b`)
+	// A full stop, question or exclamation mark anywhere in the line, except
+	// a dot between digits as in a version number: "Item 07 is amber —
+	// appending its line.43876" (a stop of 10 December 2026) has one, and a
+	// title does not.
+	sentenceStop = regexp.MustCompile(`[!?…]|(?:^|[^0-9])\.|\.(?:$|[^0-9])`)
+)
+
+// selfCallTalk returns where a reply tells itself to make a call instead of
+// making it, or "" when it does not. The model's reasoning, when it spills into
+// a reply, drops the article: "So include tool call.", "So include Read.",
+// "Proceed Read note-02.", "Now send tool.", "Sending tool now." Three replies
+// of 10 December 2026 that the other readings missed were of this kind, two of
+// them short and one 4 KB of it. An answer that talks about tool calls says "a
+// tool call" or "the Read tool", which this does not match. One such sentence
+// is enough in a short reply; a longer one needs three, so that a long answer
+// quoting one does not count.
+func selfCallTalk(body string, toolNames []string) string {
+	text := normalizeSentence(stripCode(body))
+	re := selfCallPattern(toolNames)
+	need := 3
+	if utf8.RuneCountInString(body) <= shortReply {
+		need = 1
+	}
+	locs := re.FindAllStringIndex(text, -1)
+	if len(locs) < need {
+		return ""
+	}
+	return quoteAround(text, locs[0][0], locs[0][1])
+}
+
+// selfCallPattern matches a sentence or clause in which the model tells itself
+// to send or include a tool call, or to go on to one of its tools by name.
+func selfCallPattern(toolNames []string) *regexp.Regexp {
+	names := make([]string, 0, len(toolNames))
+	for _, n := range toolNames {
+		names = append(names, regexp.QuoteMeta(strings.ToLower(n)))
+	}
+	named := ""
+	if len(names) > 0 {
+		alt := `(?:` + strings.Join(names, "|") + `)\b`
+		named = `|proceed(?:\s+to)?\s+` + alt + `|(?:include|send)\s+` + alt
+	}
+	return regexp.MustCompile(`(?:^|[.!?;:—–]\s*|\b(?:so|now|then|just|i'll|i will|let me|let's)\s+)` +
+		`(?:(?:include|send|sending|make|making|emit|issue|output|need|needs)\s+tool(?:\s+call|\s+message)?\b` +
+		`|proceed(?:\s+to)?\s+tool\b` + named + `)`)
 }
 
 // stopVerbs follow "so I'll" in a sentence that ends the turn on purpose.
@@ -390,6 +597,90 @@ func trimStrayTail(text string) (string, bool) {
 		return false
 	})
 	return strings.TrimSpace(trimmed), stray
+}
+
+// scripts are the writing systems a reply's letters are counted in, to find
+// the one it is written in.
+var scripts = []*unicode.RangeTable{
+	unicode.Latin, unicode.Cyrillic, unicode.Greek, unicode.Arabic, unicode.Hebrew,
+	unicode.Han, unicode.Hangul, unicode.Hiragana, unicode.Katakana, unicode.Devanagari,
+	unicode.Bengali, unicode.Thai, unicode.Armenian, unicode.Georgian, unicode.Tamil,
+}
+
+// mainScript is the writing system of at least three letters in five of the
+// text's, or nil when there is no such script.
+func mainScript(text string) *unicode.RangeTable {
+	counts := make([]int, len(scripts))
+	letters := 0
+	for _, r := range text {
+		if !unicode.IsLetter(r) {
+			continue
+		}
+		letters++
+		for i, sc := range scripts {
+			if unicode.Is(sc, r) {
+				counts[i]++
+				break
+			}
+		}
+	}
+	for i, n := range counts {
+		if letters > 0 && n*5 >= letters*3 {
+			return scripts[i]
+		}
+	}
+	return nil
+}
+
+// trimForeignTail drops words at the end of a reply written in another script
+// than the reply, up to six of them, with what follows them. The reply of 9 December 2026 that stopped
+// a write-up said what came next and then ended in two Persian words ("یه
+// لحظه.", "one moment"), which became its last sentence and hid the one that
+// said what came next. A word in the reply's own script, or one with no
+// letters, stops it.
+func trimForeignTail(text string) string {
+	main := mainScript(text)
+	if main == nil {
+		return text
+	}
+	out := text
+	for range 6 {
+		// The last word is the last run of letters, so "it.они", where the
+		// words of the other script follow a full stop with no space, gives
+		// "они" (a reply of 10 December 2026 ended so).
+		end := len(strings.TrimRightFunc(out, func(r rune) bool { return !unicode.IsLetter(r) }))
+		start := end
+		for start > 0 {
+			r, size := utf8.DecodeLastRuneInString(out[:start])
+			if !unicode.IsLetter(r) && !unicode.In(r, unicode.Mn, unicode.Mc) {
+				break
+			}
+			start -= size
+		}
+		if start == end || !foreignWord(out[start:end], main) {
+			break
+		}
+		out = out[:start]
+	}
+	if out == text {
+		return text
+	}
+	return strings.TrimSpace(out)
+}
+
+// foreignWord reports whether a word has letters and none of them in script.
+func foreignWord(word string, script *unicode.RangeTable) bool {
+	hasLetter := false
+	for _, r := range word {
+		if !unicode.IsLetter(r) {
+			continue
+		}
+		if unicode.Is(script, r) {
+			return false
+		}
+		hasLetter = true
+	}
+	return hasLetter
 }
 
 // lastParagraph is the text after the last blank line, or the last line when
