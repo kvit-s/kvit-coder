@@ -3,14 +3,16 @@
 [![Test](https://github.com/kvit-s/kvit-coder/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/kvit-s/kvit-coder/actions/workflows/test.yml)
 [![Release](https://img.shields.io/github/v/release/kvit-s/kvit-coder?sort=semver)](https://github.com/kvit-s/kvit-coder/releases/latest)
 
-A coding agent in Go. Two binaries: `kvit-coder` runs one turn (user question -> multiple steps calling tools -> model's answer) and exits. And `kvit-coder-ui` - the interactive terminal front end.
+A terminal coding agent with low memory use, for local and hosted LLMs. Two binaries: `kvit-coder` runs one turn (user question -> multiple steps calling tools -> model's answer) and exits. And `kvit-coder-ui` - the interactive terminal front end.
 
 The agent started as experiment to see how much coding can be done with locally ran weak models
 and was extended with features more suitable to strong models. Weak/strong modes change how tools behave
 and how much handholding is done. Each model added to the agent flagged as weak or strong.
 
-It uses small amound of RAM (<30 Mb) compared to hundreds Mbs other agents use. See [`docs/agents-ram.md`](docs/agents-ram.md).
-This is important to me as I often have dosens of agents opened/running/waiting at any moment.
+It uses a small amount of RAM compared to the hundreds of MB other agents use. A session holds about 25 MB between
+turns, whatever its length, and about half of that is program code that every open session shares, so each further
+session adds about 11 MB. A turn adds 30–37 MB while it runs. See [`docs/agents-ram.md`](docs/agents-ram.md).
+This is important to me as I often have dozens of agents opened/running/waiting at any moment.
 
 ![kvit-coder-ui running a session](docs/screen.png)
 

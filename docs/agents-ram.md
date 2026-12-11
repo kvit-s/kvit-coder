@@ -120,17 +120,89 @@ these need no correction. Both processes hold 14 threads, matching the Go runtim
 of one per available core.
 
 A follow-up reading two minutes later showed the interface process alone at 33.7 MB, up
-from 10.6 MB, after its agent child had finished and exited. The interface holds the
-conversation once the agent turn ends, so its resident size grows across a session while the
-child is transient — the 27 MB pair figure above is the cost during an active turn, not a
-resting baseline.
+from 10.6 MB, after its agent child had finished and exited. The interface does not keep the
+conversation in memory (see "Long sessions" below), and the release measured here had a fault
+in a terminal-text library that made an idle interface grow, which is the likelier cause.
+Between turns only the interface runs, so the 27 MB pair figure is one instant during an
+active turn, not a resting baseline.
 
 Two things qualify the number. The pair had been up around 40 minutes on a short
-conversation when measured, so this is closer to a floor than a steady state, and resident
-memory will climb as conversation history accumulates — though Go's per-token overhead is
-well below what V8 adds in the Node-based tools. The binary is also unstripped and carries
+conversation when measured, so this is closer to a floor than a steady state, and the agent's
+memory climbs with the length of the conversation, by about 7 MB at its peak on a
+1,729-message session (see below). The binary is also unstripped and carries
 debug information, which inflates the file on disk without meaningfully affecting resident
 memory, since those sections are never paged in during normal execution.
+
+### Long sessions
+
+Two later measurements follow: the whole session on Linux in December 2026, and the agent
+alone on Linux and Windows in October 2026.
+
+**Whole session, Linux, 10 December 2026.** Built from commit 700ca7e (v0.7.3 and three
+later commits) with Go 1.26.8, unstripped, on Linux 7.0 with 16 cores. `kvit-coder-ui` ran
+in a pseudo-terminal of 160 by 48 characters. A small local server stood in for the model and
+answered "OK" at once, so the turn took about 5 seconds and the figures cover kvit-coder's own
+processes only. The server confirmed it received the whole conversation, 1,731 messages in a
+2.8 MB request. Each run opened the session, waited two minutes, ran one turn, and waited two
+more minutes, reading `/proc/<pid>/smaps_rollup` every half second and every 20 ms during the
+turn. The agent's peak is the maximum resident size the kernel recorded when it exited.
+
+| | Fresh session | 1,729-message session |
+|---|---|---|
+| Interface, two minutes after opening | 24.2 MB resident (22.4 MB private) | 25.0 MB (23.2 MB) |
+| Interface, highest seen | 24.6 MB | 29.3 MB, in the first minute after opening |
+| Interface, two minutes after the turn | 24.1 MB (22.3 MB) | 25.3 MB (23.5 MB) |
+| Agent, peak during the turn | 29.4 MB | 36.5 MB |
+| Interface and agent together, highest during the turn | 54.2 MB (50.6 MB) | 62.0 MB (58.4 MB) |
+
+The interface does not read the conversation: it opens the session's folder, and each turn's
+agent process loads the history. Its size differs by about 1 MB between a fresh session and
+one of 1,729 messages, and a turn does not make it grow. Between turns the agent has exited,
+so a session at rest costs about 25 MB whatever its length. During a turn the agent adds
+29–37 MB, the larger figure on the longer conversation, so a session peaks at 54–62 MB. These
+are the highest values over the turn, whereas the September table reads both processes at one
+instant. The interface's 24 MB is more than the 10.6 MB in that table and the 10.6 MB measured
+on Windows in October (below); why it is larger here has not been looked into.
+
+**What the resident figure is made of.** Measured the same day by reading
+`/proc/<pid>/smaps` per mapping. An idle `kvit-coder-ui` held 23.5 MB resident: 11.4 MB was
+the program's own code, read from its file, 1.6 MB the system C library, and 10.4 MB its
+working memory, of which the Go heap in use was 2–4 MB and the rest the Go runtime's own
+structures for 16 cores. Code pages are shared by every process running the same program, so
+three idle `kvit-coder-ui` processes run at once took 23.4 MB resident each but 14.1 MB each
+when shared pages were divided between them (the shared-adjusted figure), 42.4 MB for all
+three. Each further session therefore adds about 10–11 MB while idle. The agent splits the
+same way: at its highest point it held 9.3 MB of working memory on a fresh session and
+16.2 MB on the 1,729-message one, the rest of its 29.6 and 36.6 MB being program code and
+libraries that agents running at the same moment share.
+
+**Claude Code on a long session, 10 December 2026.** For comparison, the Claude Code process
+running a one-hour conversation on the same machine, with a 1.9 MB transcript of 767 lines,
+held 316.7 MB resident, 207.1 MB shared-adjusted and 195.6 MB of its own working memory, and
+had reached 337.5 MB resident at its highest. Set against the kvit-coder session above, which
+held 25 MB resident and about 10 MB of working memory between turns and 62 MB resident at the
+peak of a turn on a longer conversation, Claude Code used about 13 times the resident memory
+between turns and 5 times at kvit-coder's peak, and about 19 times the working memory between
+turns. This is one Claude Code process, the only one visible to the measurement.
+
+**Agent alone, Linux and Windows, 5 October 2026.** Measured on the code released as v0.6.1,
+through one turn of a session holding 1,342 messages, about 2.4 MB of conversation.
+
+| System | Agent's peak during the turn | Agent's peak on a fresh session |
+|---|---|---|
+| Linux | 34–35 MB resident | about 30 MB resident |
+| Windows | 37.0–38.3 MB private | not recorded |
+
+The agent stays this low because it sends the conversation to the model one message at a time
+as the request is written, instead of building the whole request in memory first. Releases
+before v0.6.1 built it whole and peaked at 47–50 MB on Linux and 44.6–48.8 MB on Windows on
+the same turn.
+
+On Windows, `kvit-coder-ui` from v0.6.1 on holds about 10.6 MB of private memory after two
+idle minutes. Earlier releases grew while idle, from 15 to 26.5 MB in two and a half minutes,
+because the terminal-text library they used allocated a new 4 MB buffer on screen redraws, the
+cursor blink included. The 33.7 MB follow-up reading in the September snapshot was taken with
+one of those releases.
 
 ## What else is on the machine
 
