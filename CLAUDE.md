@@ -136,6 +136,14 @@ answer. `weak` turns all of it on. Code in `backtrack.go`, `loopdetector.go` and
 `interrogate.go` is live but not on the default path — check the profile gate
 before concluding a change there affects anything.
 
+**A reply with no tool call is checked before it ends the turn, under both
+profiles.** `internal/agent/unfinished.go` reads it for a sentence about the
+next step, a call written as text, a repetition loop or a cut-off, and answers
+such a reply with a nudge to go on (`agent.unfinished_nudges`, default 3). The
+run's last line and exit status say how the turn ended (`docs/cli.md`, "How a
+turn ended"), and programs that run kvit-coder headless act on both. Why it
+exists is in `docs/unfinished-replies.md`.
+
 **Tool specs are sorted deterministically on purpose.** The prompt prefix must
 stay byte-identical between requests so the server-side cache keeps hitting. Do
 not introduce map-iteration order into prompt generation.
@@ -205,8 +213,9 @@ from any workspace the model can read, or thinkbench scores nothing.
 tool the model can call), `architecture.md` (why the program is built the way
 it is), `cli.md` (every flag), `configuration.md` (every config key),
 `sessions.md` (sessions, steering, command permissions, background processes),
-`mcp.md` (Model Context Protocol servers, project instructions, the agent file)
-and `agents-ram.md` (measured memory cost per agent session).
+`mcp.md` (Model Context Protocol servers, project instructions, the agent file),
+`agents-ram.md` (measured memory cost per agent session) and
+`unfinished-replies.md` (a model stopping half-way through jobs, measured).
 
 The design history is in `spec/notes/`, which is not tracked: the redesign
 document and its stage plan, proposals that were never built, reviews of other

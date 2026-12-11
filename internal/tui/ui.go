@@ -1152,10 +1152,14 @@ func (u *UI) runAgent(prompt string, images, pastes []string) {
 	if err := cmd.Run(); err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {
 			// 130 is the shell's convention for "killed by SIGINT"; the agent
-			// exits with it after a second ctrl-c.
-			if code := exitErr.ExitCode(); code == 2 || code == 130 {
+			// exits with it after a second ctrl-c. 3 is a turn whose model
+			// stopped before the work was done; the agent's last line says
+			// so, and nothing is wrong with the model's key or endpoint.
+			switch code := exitErr.ExitCode(); code {
+			case 2, 130:
 				fmt.Println("[cancelled]")
-			} else {
+			case 3:
+			default:
 				defer u.afterFailedTurn()
 			}
 		} else {

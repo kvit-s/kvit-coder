@@ -72,6 +72,10 @@ type JSONStats struct {
 	ContextWindow int   `json:"context_window"`
 	DurationMs    int64 `json:"duration_ms"`
 	Steps         int   `json:"steps"`
+	// Ended is how the turn ended ("answer", "unfinished", ...), and
+	// EndedDetail says more where there is more to say; see docs/cli.md.
+	Ended       string `json:"ended"`
+	EndedDetail string `json:"ended_detail,omitempty"`
 }
 
 // Writer provides formatted output with consistent prefixes and optional colors.

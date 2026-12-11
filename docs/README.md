@@ -14,6 +14,7 @@ what the program is and how to install it; these pages are the detail behind it.
 | [`architecture.md`](architecture.md) | Why the program is built the way it is: one process per turn, sessions as directories, input to a running turn, shell permissions, tool groups, and reading PDFs and Office documents. |
 | [`compaction.md`](compaction.md) | How a session is shortened as it nears the context window: the two tiers, the formula for when each fires, what is kept, and how it is recorded; with an appendix on how five open-source agents do it. |
 | [`agents-ram.md`](agents-ram.md) | Measured memory cost of one session of each coding agent on one machine, September 2026, with the method. |
+| [`unfinished-replies.md`](unfinished-replies.md) | Measured rate at which a model stopped replying with tool calls half-way through a job, December 2026, and what kvit-coder does when a reply stops before the work is done. |
 
 [`architecture.md`](architecture.md) describes the design as it is now. The
 working notes kept while designing it are not in this repository: they were

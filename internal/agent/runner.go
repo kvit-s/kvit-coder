@@ -112,6 +112,12 @@ type RunResult struct {
 	// turn. Run leaves it empty; repl.RunTurn asks for it (Runner.PlanUsage)
 	// when the endpoint has a plan to ask about.
 	PlanUsage []llm.PlanWindow
+	// Ending is how the turn ended, and EndingDetail says more where there is
+	// more to say ("no tool call after 3 nudges", the error that ended it).
+	// A headless run prints both as its last line and sets its exit status
+	// from Ending (docs/cli.md).
+	Ending       Ending
+	EndingDetail string
 }
 
 // NewRunner creates a new agent runner
@@ -191,6 +197,14 @@ type runState struct {
 	// structured report, so a model that will not produce one ends with prose
 	// instead of being asked until the iteration budget runs out.
 	reportNudges int
+
+	// unfinishedNudges counts the replies in a row that stopped without a
+	// tool call before the work was done, each answered by telling the model
+	// to go on. A reply with a tool call sets it back to zero.
+	unfinishedNudges int
+	// unfinished is the reply the turn ended on when it was one of those and
+	// the nudges had run out; nil when the turn ended on an answer.
+	unfinished *replyVerdict
 
 	// Anomaly interrogation state (Improvement 2), per-task.
 	interrogationCount int
@@ -323,6 +337,7 @@ func (r *Runner) Run(ctx context.Context, rcfg RunConfig) (*RunResult, error) {
 			// This path returns before result.BudgetExhausted is set from the
 			// local, so it stays false: a failed call is not a used-up budget.
 			result.FinalMessages = state.messages
+			result.Ending, result.EndingDetail = EndFailed, endingError(err)
 			return result, err
 		}
 
@@ -383,6 +398,8 @@ func (r *Runner) Run(ctx context.Context, rcfg RunConfig) (*RunResult, error) {
 
 		// Reset retry counter on successful response with tool calls
 		state.emptyReasoningRetries = 0
+		state.unfinishedNudges = 0
+		state.unfinished = nil
 
 		r.logger.AgentIteration(i, len(assistantMsg.ToolCalls))
 
@@ -447,6 +464,8 @@ func (r *Runner) Run(ctx context.Context, rcfg RunConfig) (*RunResult, error) {
 			Content: "[" + notice + "]",
 		})
 	}
+
+	result.Ending, result.EndingDetail = r.ending(result, state, maxIters)
 
 	// Collect backtrack stats
 	discardedStats := state.backtracker.GetDiscardedStats()

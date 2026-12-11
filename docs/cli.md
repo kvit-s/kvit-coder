@@ -18,6 +18,8 @@ are for; this file is the reference.
 | `-model <name>` | Override model | from config |
 | `-base-url <url>` | Override LLM endpoint | from config |
 | `-agent-file <path>` | Append file content to system prompt | - |
+| `--project-instructions <path>` | Read this file as the [project instructions](mcp.md#project-instructions) for this run, in place of `CLAUDE.md` in the launch directory. A relative path resolves from the launch directory; a file that does not exist ends the run with exit status 1 | `agent.project_instructions.path` |
+| `--no-project-instructions` | Load no project instructions file for this run, whatever the config says | false |
 | `-log <path>` | Log file (empty to disable) | `~/.kvit-coder/logs/kvit-coder.log` (`%USERPROFILE%\.kvit-coder\logs\kvit-coder.log` on Windows) |
 | `--json` | Structured JSON output to stderr | false |
 | `--structured` | End the turn with a structured report instead of prose (a validated JSON report; see `Report` in the tool list) | false |
@@ -40,6 +42,80 @@ OpenCode's `GET …/go/v1/usage`, with reset times in local time:
 ```
 Plan: 5-hour 37% (resets 08:08) · weekly 1% (resets Sun 19:00) · monthly 21% (resets 25 Oct)
 ```
+
+### How a turn ended
+
+A `-p` run says how its turn ended twice: on the last line of standard error,
+and in its exit status. A program that starts `kvit-coder` can read either to
+decide what to do next, for example to go on in the same session (`-s` with the
+same name) when the model stopped before the work was done.
+
+The last line has the form `ended: <how>`, with more detail in brackets where
+there is more to say:
+
+```
+ended: answer
+ended: unfinished (no tool call after 3 nudges: says what it will do next)
+ended: tool-call-as-text (no tool call after 3 nudges: tool call written as text)
+ended: budget (1000 iterations)
+ended: failed (llm call failed: API error 401: ...)
+```
+
+| `<how>` | Meaning | Exit status |
+|---|---|---|
+| `answer` | The model replied without a tool call, and the reply reads as its answer | 0 |
+| `report` | The model submitted a structured report (`--structured`) | 0 |
+| `cancelled` | The turn was stopped by ctrl-c, a signal, or `session/cancel` | 0 |
+| `timed-out` | The run's own time budget expired (benchmark runs) | 0 |
+| `failed` | A model call failed, or the endpoint answered with nothing usable | 1 |
+| `unfinished` | The model stopped making tool calls before the work was done, and kept stopping after being told to go on | 3 |
+| `tool-call-as-text` | As `unfinished`, where the last reply held a tool call written out as text, which nothing runs | 3 |
+| `budget` | `agent.max_tool_iterations` ran out while the model was still making tool calls | 3 |
+
+A run that exits 1 without an `ended:` line failed before its turn began: a
+config that cannot be read, a model that is not set up, a session that cannot
+be opened. Exit status 2 is a flag the command does not know.
+
+**Unfinished replies.** A reply with no tool call ends the turn. Before taking
+it as the answer, kvit-coder checks whether the reply is one of these:
+
+- it says what the model will do next and makes no call ("Scaffold validated.
+  Now writing the report prose.", "The day's outline is mapped — digging into
+  the time breakdowns next.");
+- it holds a tool call written as text: function-call markup such as
+  `<function_calls>` or `<invoke name=…>`, a chat-template header such as
+  `to=functions.Shell`, or a JSON call naming one of the run's tools;
+- it repeats the same few sentences over and over;
+- the endpoint reports it cut off by the output limit or otherwise incomplete.
+
+When it is, kvit-coder does not end the turn. It adds a short message from
+itself to the conversation, in a `<system-reminder>` block, saying the reply
+made no call and asking the model to make the next call, or to give its final
+answer if the work is done. A warning line on standard error says so each time:
+
+```
+[warn] reply made no tool call (says what it will do next: Now writing the report prose.); telling the model to go on (1/3)
+```
+
+This happens up to `agent.unfinished_nudges` times in a row (3 unless the
+config says otherwise; see [configuration.md](configuration.md#agent)), and the
+count starts again after each reply that makes a tool call. When the model is
+still not making calls after the last of them, the turn ends with `unfinished`
+or `tool-call-as-text`. With `agent.unfinished_nudges: 0` it ends on the first
+such reply, with the same ending.
+
+The check reads the wording of the reply, so it can be wrong both ways. A reply
+taken for unfinished that was the answer costs one more request, to which the
+model answers with its answer again. A progress note worded unlike any of the
+patterns is taken for the answer, as every reply without a call was before.
+
+**Where else the ending appears.** `--json` puts it in its document, as
+`stats.ended` and `stats.ended_detail`, and prints no `ended:` line. Under
+`kvit-coder-ui` the line is printed only for `unfinished`,
+`tool-call-as-text` and `budget`. The session's history gets a notice for an
+unfinished turn (`ended before the work was done: …`), as it does for a turn
+that ran out of iterations or was cancelled. `kvit-coder acp` gives it in the
+`session/prompt` answer's `_meta.kvit.ended` and `_meta.kvit.endedDetail`.
 
 ### kvit-coder acp
 
@@ -70,7 +146,10 @@ and writes its output into its tool result.
   `monthly`, each with `utilization` (0 to 1), `resetsAt` and `status`
   (`allowed` or `rejected`). The answer gives `end_turn`, `max_turn_requests`
   when the iteration budget ran out, or `cancelled` after `session/cancel`; a
-  turn that failed is answered with an error giving the reason.
+  turn that failed is answered with an error giving the reason. Its
+  `_meta.kvit.ended` and `_meta.kvit.endedDetail` say how the turn ended in the
+  words of [a `-p` run's last line](#how-a-turn-ended), which tells a turn whose
+  model stopped before the work was done from one that answered.
 - A shell command that needs permission, a path outside the workspace, and a
   Model Context Protocol tool not yet allowed are asked about with
   `session/request_permission`, offering "Allow once", "Allow for this

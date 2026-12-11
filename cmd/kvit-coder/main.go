@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kvit-s/kvit-coder/internal/agent"
 	"github.com/kvit-s/kvit-coder/internal/benchmark"
 	"github.com/kvit-s/kvit-coder/internal/config"
 	"github.com/kvit-s/kvit-coder/internal/inbox"
@@ -109,6 +110,8 @@ func main() {
 	killBackground := flag.String("kill-background", "", "stop running background processes for a session ('all' for every session) and exit")
 	listBackground := flag.String("list-background", "", "list running background processes for a session ('all' for every session) and exit")
 	agentFile := flag.String("agent-file", "", "path to agent file (content appended to system prompt)")
+	projectInstructionsFile := flag.String("project-instructions", "", "read this file as the project instructions for this run, in place of CLAUDE.md in the launch directory")
+	noProjectInstructions := flag.Bool("no-project-instructions", false, "load no project instructions file for this run")
 	var imagePaths pathList
 	flag.Var(&imagePaths, "image", "attach an image file to the prompt so the model can see it (repeatable)")
 	var pastePaths pathList
@@ -453,6 +456,11 @@ func main() {
 		return
 	}
 
+	if err := applyProjectInstructionsFlags(cfg, *projectInstructionsFile, *noProjectInstructions, launchDir); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		turn.Close()
+		os.Exit(1)
+	}
 	projectInstructions, err := repl.LoadProjectInstructions(cfg, launchDir)
 	if err != nil {
 		log.Fatalf("Failed to load project instructions: %v", err)
@@ -482,14 +490,93 @@ func main() {
 		promptText = attachPastes(promptText, []string(pastePaths), turn.sess, writer)
 	}
 
-	// Run in exec mode (always, since we require -p or --benchmark). A turn
-	// that ended in an error exits non-zero, so whatever started this process
-	// can tell: the error itself has already been printed. Exiting runs no
-	// deferred call, so the turn is closed first, as returning would.
-	if err := repl.RunExec(runCtx, runner, writer, cfg, systemPrompt, promptText, quietMode, turn.sess, projectInstructions, []string(imagePaths)); err != nil {
-		turn.Close()
-		os.Exit(1)
+	// Run in exec mode (always, since we require -p or --benchmark). The run
+	// says how its turn ended on its last line and in its exit status, so
+	// whatever started this process can tell an answer from a turn that
+	// stopped before the work was done or failed (docs/cli.md). Exiting runs
+	// no deferred call, so the turn is closed first, as returning would.
+	ending, detail := repl.RunExec(runCtx, runner, writer, cfg, systemPrompt, promptText, quietMode, turn.sess, projectInstructions, []string(imagePaths))
+	if showEndingLine(ending, writer.IsJSONMode(), session.FromUI()) {
+		fmt.Fprintln(os.Stderr, endingLine(ending, detail))
 	}
+	if code := exitCodeFor(ending); code != 0 {
+		turn.Close()
+		os.Exit(code)
+	}
+}
+
+// Exit statuses of a headless turn (docs/cli.md, "How a turn ended"). 2 is
+// left alone: the flag package exits with it on a bad flag.
+const (
+	exitFailed     = 1
+	exitUnfinished = 3
+)
+
+// exitCodeFor is the process's exit status for how its turn ended: 0 for an
+// answer, a report, or a turn the caller stopped; 1 for a failure; 3 for a
+// turn that stopped before the work was done, so going on in the same session
+// is what to do next.
+func exitCodeFor(e agent.Ending) int {
+	switch {
+	case e == agent.EndFailed:
+		return exitFailed
+	case e.Unfinished():
+		return exitUnfinished
+	}
+	return 0
+}
+
+// endingLine is the run's last line, "ended: <how>", with the detail in
+// brackets where there is one: "ended: unfinished (no tool call after 3
+// nudges: says what it will do next)".
+func endingLine(e agent.Ending, detail string) string {
+	if e == "" {
+		e = agent.EndAnswer
+	}
+	if detail == "" {
+		return "ended: " + string(e)
+	}
+	return "ended: " + string(e) + " (" + detail + ")"
+}
+
+// showEndingLine says whether to print the ending line. --json carries it in
+// its document instead. Under kvit-coder-ui a turn that answered, failed or
+// was cancelled shows that already, so only a turn that stopped before the
+// work was done says so.
+func showEndingLine(e agent.Ending, jsonMode, fromUI bool) bool {
+	if jsonMode {
+		return false
+	}
+	if fromUI {
+		return e.Unfinished()
+	}
+	return true
+}
+
+// applyProjectInstructionsFlags lays --project-instructions and
+// --no-project-instructions over the configuration for this run. A file named
+// on the command line must exist: a caller that names one and gets none
+// would otherwise not find out.
+func applyProjectInstructionsFlags(cfg *config.Config, path string, off bool, launchDir string) error {
+	switch {
+	case off && path != "":
+		return fmt.Errorf("--project-instructions and --no-project-instructions cannot both be given")
+	case off:
+		disabled := false
+		cfg.Agent.ProjectInstructions.Enabled = &disabled
+	case path != "":
+		full := config.ExpandHome(path)
+		if !filepath.IsAbs(full) {
+			full = filepath.Join(launchDir, full)
+		}
+		if _, err := os.Stat(full); err != nil {
+			return fmt.Errorf("--project-instructions: %v", err)
+		}
+		enabled := true
+		cfg.Agent.ProjectInstructions.Enabled = &enabled
+		cfg.Agent.ProjectInstructions.Path = full
+	}
+	return nil
 }
 
 // startStdinReader queues each line typed at the terminal for the running

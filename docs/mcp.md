@@ -87,6 +87,12 @@ agent:
     path: CLAUDE.md   # relative to the launch directory, or absolute
 ```
 
+Or for one run, leaving the config alone: `--no-project-instructions` loads no
+file, and `--project-instructions <path>` reads that file instead (it must
+exist). A program that starts `kvit-coder` in a folder whose `CLAUDE.md` is
+meant for somebody else, such as a developer's notes in an install folder, can
+use either.
+
 ## The agent file
 
 Append custom instructions to the system prompt without modifying config:

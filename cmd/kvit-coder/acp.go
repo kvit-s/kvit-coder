@@ -1085,6 +1085,13 @@ func (a *acpAgent) runPrompt(ctx context.Context, s *acpSession, text string, im
 		stop = "max_turn_requests"
 	}
 	st := result.Stats
+	// ACP's stop reasons have no word for a model that stopped before the
+	// work was done, so how the turn ended goes in _meta as well, in the
+	// words a headless run prints on its last line (docs/cli.md).
+	ended := map[string]any{"ended": string(result.Ending)}
+	if result.EndingDetail != "" {
+		ended["endedDetail"] = result.EndingDetail
+	}
 	return map[string]any{
 		"stopReason": stop,
 		"usage": map[string]any{
@@ -1093,6 +1100,7 @@ func (a *acpAgent) runPrompt(ctx context.Context, s *acpSession, text string, im
 			"cachedReadTokens": st.TotalCacheReadTokens,
 			"totalTokens":      st.TotalPromptTokens + st.TotalCompletionTokens,
 		},
+		"_meta": map[string]any{"kvit": ended},
 	}, nil
 }
 

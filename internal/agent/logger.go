@@ -80,15 +80,22 @@ func (l *Logger) ToolExecuted(toolName string, duration time.Duration, success b
 	}
 }
 
-// LLMCall logs an LLM API call.
-func (l *Logger) LLMCall(model string, promptTokens, completionTokens int, duration time.Duration) {
-	l.zap.Info("llm call",
+// LLMCall logs an LLM API call: its size, its time, why the answer stopped
+// ("stop", "tool_calls", "length", "incomplete") and anything in the answer
+// the client could not read (llm.ChatResponse.Skipped).
+func (l *Logger) LLMCall(model string, promptTokens, completionTokens int, duration time.Duration, finishReason string, skipped []string) {
+	fields := []zap.Field{
 		zap.String("model", model),
 		zap.Int("prompt_tokens", promptTokens),
 		zap.Int("completion_tokens", completionTokens),
 		zap.Int("total_tokens", promptTokens+completionTokens),
 		zap.Duration("duration", duration),
-	)
+		zap.String("finish_reason", finishReason),
+	}
+	if len(skipped) > 0 {
+		fields = append(fields, zap.Strings("skipped", skipped))
+	}
+	l.zap.Info("llm call", fields...)
 }
 
 // AgentIteration logs an agent loop iteration.

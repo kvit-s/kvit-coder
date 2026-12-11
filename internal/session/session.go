@@ -85,6 +85,9 @@ const (
 	NoticeBudgetExhausted = "iteration budget reached without a final answer"
 	NoticeCancelled       = "cancelled by user"
 	NoticeTimedOut        = "time budget for this run expired"
+	// NoticeUnfinished begins the notice of a turn whose model stopped making
+	// tool calls before the work was done; what follows it says how.
+	NoticeUnfinished = "ended before the work was done"
 )
 
 // Event is one line of history.jsonl. One JSON object per line keeps the file

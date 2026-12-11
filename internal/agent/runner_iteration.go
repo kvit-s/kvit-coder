@@ -12,6 +12,7 @@ import (
 	"github.com/kvit-s/kvit-coder/internal/session"
 	"github.com/kvit-s/kvit-coder/internal/tools"
 	"github.com/kvit-s/kvit-coder/internal/ui"
+	"go.uber.org/zap"
 )
 
 // handleFinalAnswer processes assistant responses with no tool calls.
@@ -66,6 +67,13 @@ func (r *Runner) handleFinalAnswer(
 		}
 
 		r.writer.Warn(fmt.Sprintf("empty response (%s)", finishReason))
+	}
+
+	// A reply that stopped before the work was done (it says what comes
+	// next, writes a call out as text, repeats itself, or was cut off) is
+	// answered with a nudge to go on rather than taken as the turn's end.
+	if r.nudgeUnfinished(finishReason, assistantMsg, state) {
+		return true // shouldContinue
 	}
 
 	// A turn that owes a structured report and has not submitted one is not
@@ -279,6 +287,74 @@ func (r *Runner) handleToolError(
 		toolName:        tc.Function.Name,
 		reason:          err.Error(),
 	}
+}
+
+// nudgeUnfinished decides whether a reply with no tool call stopped before the
+// work was done, and if so, while nudges remain, tells the model to go on and
+// reports true. When the nudges have run out it records the reply as the one
+// the turn ended on, and the turn ends as unfinished.
+func (r *Runner) nudgeUnfinished(finishReason string, msg *llm.Message, state *runState) bool {
+	var names []string
+	if r.registry != nil {
+		names = r.registry.ToolCallNames()
+	}
+	v := classifyReply(msg.Content, finishReason, names)
+	if v.kind == replyAnswer {
+		state.unfinished = nil
+		return false
+	}
+	r.logger.Info("reply stopped without a tool call",
+		zap.String("kind", v.describe()),
+		zap.String("evidence", v.evidence),
+		zap.Int("nudges", state.unfinishedNudges))
+	limit := r.cfg.Agent.UnfinishedNudgeLimit()
+	if state.unfinishedNudges >= limit {
+		state.unfinished = &v
+		if limit > 0 {
+			r.writer.Warn(fmt.Sprintf("no tool call after %d nudges (%s); ending the turn unfinished", limit, v.describe()))
+		}
+		return false
+	}
+	state.unfinishedNudges++
+	r.writer.Warn(fmt.Sprintf("reply made no tool call (%s: %s); telling the model to go on (%d/%d)",
+		v.describe(), ui.SingleLine(v.evidence, 80), state.unfinishedNudges, limit))
+	state.messages = append(state.messages, llm.Message{
+		Role:    llm.RoleUser,
+		Content: nudgeMessage(v),
+	})
+	return true
+}
+
+// ending names how the turn ended, from what the loop recorded on its way out.
+func (r *Runner) ending(result *RunResult, state *runState, maxIters int) (Ending, string) {
+	switch {
+	case result.Failure != nil:
+		return EndFailed, endingError(result.Failure)
+	case result.Cancelled:
+		return EndCancelled, ""
+	case result.TimedOut:
+		return EndTimedOut, ""
+	case result.BudgetExhausted:
+		return EndBudget, fmt.Sprintf("%d iterations", maxIters)
+	case r.toolCtx != nil && r.toolCtx.AcceptedReport() != nil:
+		return EndReport, ""
+	case state.unfinished != nil:
+		limit := r.cfg.Agent.UnfinishedNudgeLimit()
+		end := EndUnfinished
+		if state.unfinished.kind == replyToolCallAsText {
+			end = EndToolCallAsText
+		}
+		if limit == 0 {
+			return end, "no tool call: " + state.unfinished.describe() + "; agent.unfinished_nudges is 0"
+		}
+		return end, fmt.Sprintf("no tool call after %d nudges: %s", limit, state.unfinished.describe())
+	}
+	return EndAnswer, ""
+}
+
+// endingError is an error on one line, short enough to end a line of output.
+func endingError(err error) string {
+	return ui.SingleLine(err.Error(), 200)
 }
 
 // turnStatsMessage is the timing that rides on the divider above a turn's

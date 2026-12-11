@@ -330,6 +330,22 @@ func TestTurnSummaryForATurnWithoutAnAnswer(t *testing.T) {
 	}
 }
 
+// A turn whose model stopped before the work was done has no answer either,
+// although its last message is text with no tool call.
+func TestTurnThatEndedUnfinishedHasNoAnswer(t *testing.T) {
+	s := newCompactionSession(t)
+	startTurn(t, s, userMsg("write the report"), callMsg("c1", "Read", `{"path":"x.go"}`), resultMsg("c1", "Read", "x"),
+		llm.Message{Role: llm.RoleAssistant, Content: "Now writing the report prose."})
+	notice := NoticeUnfinished + ": no tool call after 3 nudges: says what it will do next"
+	if err := s.Notice(notice); err != nil {
+		t.Fatal(err)
+	}
+	tl := timeline(t, s)
+	if _, ok, reason := tl.FinalAnswer(spanOf(tl, 0)); ok || reason != notice {
+		t.Errorf("final answer ok=%v reason=%q, want none with the notice", ok, reason)
+	}
+}
+
 // TestTurnSummaryKeepsSteeringAndDropsAgentMessages: words typed during the
 // turn stay; reminders the agent inserted do not; pictures become paths.
 func TestTurnSummaryKeepsSteeringAndDropsAgentMessages(t *testing.T) {

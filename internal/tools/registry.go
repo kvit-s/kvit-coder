@@ -298,6 +298,10 @@ func sanitizeModelToolName(name string) string {
 	return b.String()
 }
 
+// ToolCallNames is every name a tool may be called by, the name the model is
+// shown and the registered one, sorted.
+func (r *Registry) ToolCallNames() []string { return r.toolCallNames() }
+
 func (r *Registry) toolCallNames() []string {
 	internalToModel, _ := r.toolNameAliases()
 	seen := make(map[string]bool, len(internalToModel)*2)

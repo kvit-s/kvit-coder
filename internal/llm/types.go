@@ -89,6 +89,12 @@ type ChatResponse struct {
 	Model   string   `json:"model"`
 	Choices []Choice `json:"choices"`
 	Usage   Usage    `json:"usage"`
+	// Skipped names the parts of the endpoint's answer the client could not
+	// read and left out of Choices: a Responses output item of a type it does
+	// not know, or an incomplete status with its reason. The loop logs them,
+	// because a reply missing a part looks exactly like a reply that never
+	// had it.
+	Skipped []string `json:"-"`
 }
 
 // Choice is one candidate answer. Every endpoint kvit-coder talks to returns

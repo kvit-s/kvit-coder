@@ -112,6 +112,24 @@ func TestNormalizeImagePath(t *testing.T) {
 	}
 }
 
+// On Windows a drive path is the path to open. Converting it to the WSL form
+// made ReadImage look for /mnt/c/apps/... on a Windows machine.
+func TestNormalizeImagePathKeepsWindowsPathsOnWindows(t *testing.T) {
+	for in, want := range map[string]string{
+		`C:\apps\tool\shot.png`:    `C:\apps\tool\shot.png`,
+		`"D:\data\frames\a b.png"`: `D:\data\frames\a b.png`,
+		`C:/apps/tool/shot.png`:    `C:/apps/tool/shot.png`,
+		"file:///C:/apps/shot.png": "C:/apps/shot.png",
+	} {
+		if got := normalizeImagePath(in, "windows"); got != want {
+			t.Errorf("normalizeImagePath(%q, windows) = %q, want %q", in, got, want)
+		}
+	}
+	if got := normalizeImagePath(`C:\x.png`, "linux"); !strings.HasPrefix(got, "/") {
+		t.Errorf("on linux a drive path should become a WSL path, got %q", got)
+	}
+}
+
 func TestHydrateImagesMissingFile(t *testing.T) {
 	msgs := []Message{{
 		Role:    RoleUser,

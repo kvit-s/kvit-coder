@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -190,7 +191,16 @@ func IsImagePath(path string) bool {
 // NormalizeImagePath cleans a raw image reference from the composer: quoted
 // drag-drop paths, file:// URLs, and — on WSL — Windows paths from Windows
 // Terminal. It is pure string work plus wslpath when one is needed.
+//
+// A Windows path is converted only when this program is not itself running on
+// Windows. On Windows, C:\apps\x.png is already the path to open, and turning
+// it into /mnt/c/apps/x.png made every absolute path ReadImage was given
+// unreadable there.
 func NormalizeImagePath(path string) string {
+	return normalizeImagePath(path, runtime.GOOS)
+}
+
+func normalizeImagePath(path, goos string) string {
 	p := strings.TrimSpace(path)
 	if len(p) >= 2 {
 		if (p[0] == '"' && p[len(p)-1] == '"') || (p[0] == '\'' && p[len(p)-1] == '\'') {
@@ -210,7 +220,7 @@ func NormalizeImagePath(path string) string {
 		}
 		p = u
 	}
-	if windowsDrive.MatchString(p) {
+	if goos != "windows" && windowsDrive.MatchString(p) {
 		p = convertWindowsPath(p, defaultCmdRunner)
 	}
 	return p

@@ -50,6 +50,10 @@ agent:
   # miscount line numbers. Leave it at "strong" for a capable model.
   profile: strong
   max_tool_iterations: 1000
+  # A reply that stops without a tool call before the work is done (it says
+  # what comes next, writes a call as text, repeats itself) is answered by
+  # telling the model to go on, this many times in a row (docs/cli.md).
+  unfinished_nudges: 3
 
 # Shortening a session as it nears the model's context window (docs/compaction.md).
 # On by default; every number below is the default.

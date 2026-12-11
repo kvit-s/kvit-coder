@@ -281,10 +281,30 @@ type AgentConfig struct {
 
 	MaxIterations int `yaml:"max_tool_iterations"`
 
+	// UnfinishedNudges is how many replies in a row may stop without a tool
+	// call while the work is not done, each answered by telling the model to
+	// go on, before the turn ends as unfinished. Such a reply says what the
+	// model will do next, holds a tool call written as text, repeats itself,
+	// or was cut off by the output limit. Unset means 3; 0 ends the turn on
+	// the first one, still reporting it as unfinished (docs/cli.md).
+	UnfinishedNudges *int `yaml:"unfinished_nudges"`
+
 	AgentFile string `yaml:"agent_file"`
 
 	ProjectInstructions ProjectInstructionsConfig `yaml:"project_instructions"`
 }
+
+// UnfinishedNudgeLimit is UnfinishedNudges with its default applied.
+func (a AgentConfig) UnfinishedNudgeLimit() int {
+	if a.UnfinishedNudges == nil {
+		return DefaultUnfinishedNudges
+	}
+	return max(0, *a.UnfinishedNudges)
+}
+
+// DefaultUnfinishedNudges is agent.unfinished_nudges when the file says
+// nothing.
+const DefaultUnfinishedNudges = 3
 
 // IsStrong reports whether the loop should skip the machinery that exists to
 // compensate for a weak model. It is the default.

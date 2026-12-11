@@ -26,16 +26,21 @@ import (
 // loop backtracks over messages that are already written, the discard is
 // recorded as its own line, which keeps the file append-only and leaves the
 // abandoned attempt visible.
-// RunExec returns the error that ended the turn, or nil when the turn
-// finished. The caller turns that into the process's exit status: a turn whose
-// model call failed used to exit 0, which left a wrapper or a CI job unable to
-// tell a failed turn from a successful one.
-func RunExec(ctx context.Context, runner *agent.Runner, writer *ui.Writer, cfg *config.Config, systemPrompt string, promptText string, quietMode bool, sess *session.Session, projectInstructions *ProjectInstructions, imagePaths []string) error {
+// RunExec returns how the turn ended and why, which the caller prints as the
+// run's last line and turns into the process's exit status (docs/cli.md, "How
+// a turn ended"). A turn whose model call failed, or whose model stopped
+// before the work was done, used to exit 0 like one that finished, which left
+// a wrapper or a CI job unable to tell them apart.
+func RunExec(ctx context.Context, runner *agent.Runner, writer *ui.Writer, cfg *config.Config, systemPrompt string, promptText string, quietMode bool, sess *session.Session, projectInstructions *ProjectInstructions, imagePaths []string) (agent.Ending, string) {
 	result, err := RunTurn(ctx, runner, writer, cfg, systemPrompt, promptText, quietMode, sess, projectInstructions, imagePaths, nil)
 	if err != nil {
-		return err
+		detail := ui.SingleLine(err.Error(), 200)
+		if result != nil && result.EndingDetail != "" {
+			detail = result.EndingDetail
+		}
+		return agent.EndFailed, detail
 	}
-	return result.Failure
+	return result.Ending, result.EndingDetail
 }
 
 // RunTurn is RunExec for a caller that reports the turn somewhere else as
@@ -257,6 +262,12 @@ func RunTurn(ctx context.Context, runner *agent.Runner, writer *ui.Writer, cfg *
 		if result.TimedOut {
 			_ = sess.Notice(session.NoticeTimedOut)
 		}
+		// A turn the model stopped before the work was done is recorded as
+		// one, so compaction and a reader of the history do not take its
+		// last reply for an answer.
+		if result.Ending == agent.EndUnfinished || result.Ending == agent.EndToolCallAsText {
+			_ = sess.Notice(session.NoticeUnfinished + ": " + result.EndingDetail)
+		}
 	}
 
 	// In JSON mode the stats ride along in the JSON document on stdout.
@@ -275,6 +286,8 @@ func RunTurn(ctx context.Context, runner *agent.Runner, writer *ui.Writer, cfg *
 			ContextWindow:    cfg.LLM.Context,
 			DurationMs:       result.Stats.TotalAgentTime.Milliseconds(),
 			Steps:            result.Stats.Steps,
+			Ended:            string(result.Ending),
+			EndedDetail:      result.EndingDetail,
 		})
 	}
 	// Print session info (skip in JSON mode - it's included in the JSON output)

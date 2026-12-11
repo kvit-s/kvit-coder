@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -173,6 +174,29 @@ func TestResponsesToChatTruncated(t *testing.T) {
 
 	if got := responsesToChat(&resp).Choices[0].FinishReason; got != "length" {
 		t.Errorf("finish reason = %q, want length", got)
+	}
+}
+
+// An answer the endpoint did not finish for another reason than the output
+// limit is "incomplete", so the loop does not end a turn on it, and an output
+// item the client does not read is named rather than dropped without a trace.
+func TestResponsesToChatIncompleteAndSkippedItems(t *testing.T) {
+	resp := responsesResponse{Status: "incomplete"}
+	resp.Output = []responsesItem{
+		{Type: "message", Content: "Pulling the lists next."},
+		{Type: "custom_tool_call", Name: "Shell"},
+	}
+	resp.IncompleteDetails = &struct {
+		Reason string `json:"reason"`
+	}{Reason: "content_filter"}
+
+	chat := responsesToChat(&resp)
+	if got := chat.Choices[0].FinishReason; got != "incomplete" {
+		t.Errorf("finish reason = %q, want incomplete", got)
+	}
+	want := []string{"output item custom_tool_call", "status incomplete: content_filter"}
+	if strings.Join(chat.Skipped, "|") != strings.Join(want, "|") {
+		t.Errorf("skipped = %q, want %q", chat.Skipped, want)
 	}
 }
 

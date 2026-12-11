@@ -200,9 +200,10 @@ web:
 |-----|-------------|
 | `profile` | `strong` (default) or `weak` — see below |
 | `max_tool_iterations` | Max tool calls per run |
+| `unfinished_nudges` | How many replies in a row may stop without a tool call before the work is done, each answered by telling the model to go on, before the turn ends as `unfinished` (default 3; 0 ends the turn on the first). See [How a turn ended](cli.md#how-a-turn-ended) |
 | `agent_file` | Path to agent instructions file |
-| `project_instructions.enabled` | Load project instructions before `-p` prompts (default true) |
-| `project_instructions.path` | Project instructions file path; relative paths resolve from the launch directory (default `CLAUDE.md`) |
+| `project_instructions.enabled` | Load project instructions before `-p` prompts (default true; `--no-project-instructions` turns them off for one run) |
+| `project_instructions.path` | Project instructions file path; relative paths resolve from the launch directory (default `CLAUDE.md`; `--project-instructions <path>` names another for one run) |
 
 **Profiles.** The profile also chooses the system prompt. Under `strong` it is
 the environment this session is running in, how the session works (steering,

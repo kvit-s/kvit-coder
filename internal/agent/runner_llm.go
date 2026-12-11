@@ -314,7 +314,7 @@ func (r *Runner) processLLMResponse(ctx context.Context, resp *llm.ChatResponse,
 	assistantMsg.PromptTokens = promptTokens
 	r.recordPromptSize(promptTokens, state)
 
-	r.logger.LLMCall(r.cfg.LLM.Model, promptTokens, completionTokens, duration)
+	r.logger.LLMCall(r.cfg.LLM.Model, promptTokens, completionTokens, duration, resp.Choices[0].FinishReason, resp.Skipped)
 	r.logReasoningBlocks(&assistantMsg, promptTokens)
 
 	return &assistantMsg, true

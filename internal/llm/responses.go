@@ -246,6 +246,7 @@ func toolsToResponsesTools(tools []ToolSpec) []responsesTool {
 func responsesToChat(resp *responsesResponse) *ChatResponse {
 	msg := Message{Role: RoleAssistant}
 	var text, thinking strings.Builder
+	var skipped []string
 
 	for _, item := range resp.Output {
 		switch item.Type {
@@ -274,6 +275,9 @@ func responsesToChat(resp *responsesResponse) *ChatResponse {
 		case "message":
 			text.WriteString(extractOutputText(item.Content))
 
+		default:
+			skipped = append(skipped, "output item "+item.Type)
+
 		case "function_call":
 			tc := ToolCall{ID: item.CallID, Type: "function"}
 			tc.Function.Name = item.Name
@@ -295,11 +299,24 @@ func responsesToChat(resp *responsesResponse) *ChatResponse {
 	if len(msg.ToolCalls) > 0 {
 		finishReason = "tool_calls"
 	}
-	if resp.IncompleteDetails != nil && resp.IncompleteDetails.Reason == "max_output_tokens" {
-		finishReason = "length"
+	// An answer the endpoint did not finish is not one to end a turn on. The
+	// output limit is "length", as chat completions says it; any other reason
+	// (a content filter, say) leaves a reply with no call "incomplete".
+	if resp.Status == "incomplete" || resp.IncompleteDetails != nil {
+		reason := ""
+		if resp.IncompleteDetails != nil {
+			reason = resp.IncompleteDetails.Reason
+		}
+		switch {
+		case reason == "max_output_tokens":
+			finishReason = "length"
+		case len(msg.ToolCalls) == 0:
+			finishReason = "incomplete"
+		}
+		skipped = append(skipped, "status incomplete: "+reason)
 	}
 
-	out := &ChatResponse{ID: resp.ID, Model: resp.Model}
+	out := &ChatResponse{ID: resp.ID, Model: resp.Model, Skipped: skipped}
 	out.Choices = append(out.Choices, Choice{Message: msg, FinishReason: finishReason})
 	out.Usage.PromptTokens = resp.Usage.InputTokens
 	out.Usage.CompletionTokens = resp.Usage.OutputTokens

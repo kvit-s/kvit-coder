@@ -183,8 +183,9 @@ func (tl *Timeline) InProgressFrom() int {
 // says which.
 func (tl *Timeline) FinalAnswer(sp TurnSpan) (text string, ok bool, reason string) {
 	for _, n := range sp.Notices {
-		switch n {
-		case NoticeCancelled, NoticeBudgetExhausted, NoticeTimedOut:
+		switch {
+		case n == NoticeCancelled, n == NoticeBudgetExhausted, n == NoticeTimedOut,
+			strings.HasPrefix(n, NoticeUnfinished):
 			return "", false, n
 		}
 	}
