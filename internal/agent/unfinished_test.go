@@ -43,6 +43,13 @@ func TestClassifyReplyCatchesTheRepliesThatEndedWriteUpsEarly(t *testing.T) {
 		{"self-talk about the call format", "Ten done — keeping the same steady pace. Hồng. Actually continue.\n\n" +
 			"Proceed read 11. The valid recipients include \"user\" and \"commentary\" and \"default.*\". " +
 			"Need recipient header. Let's continue with to=default.Read next.", replyToolCallAsText},
+		// A Kvit Works turn of 11 December 2026 that changed nothing: in a
+		// short reply the step can be in a sentence before the last.
+		{"short reply with the step in its first sentence", "I'm changing the Other box so typed text adds to your checked picks " +
+			"on multi-pick questions, and combining both when sending the answer. Single-pick questions keep the current either-or.", replyAnnounces},
+		{"short reply with the step before a closing line", "The fast conversation tests pass. Now I'll locate and run the " +
+			"window-level question tests.️\n(Tool use suppressed — commentary only.)", replyAnnounces},
+		{"short reply with the step before a lead-in", "Now implementing. First, the new `ui/clientlog` package:", replyAnnounces},
 	}
 	for _, c := range cases {
 		if got := classifyReply(c.reply, "stop", testToolNames); got.kind != c.want {
@@ -74,6 +81,21 @@ func TestClassifyReplyLeavesAnswersAlone(t *testing.T) {
 		"Here is the function you asked about:\n\n```go\n// <function_calls> is how the model writes a call\nfunc f() {}\n```",
 		"The parser now accepts `<invoke name=...>` blocks quoted in inline code.",
 		"",
+		// Short replies, read sentence by sentence: what was done, then what
+		// is left to the person; a step followed by saying it will stop; and
+		// a step in a code block.
+		"Typing in Other now keeps checked picks. You can try it after the next update.",
+		"I'm checking with you first. I'll wait for your answer before changing the installer.",
+		"Fixed the off-by-one. Run it with:\n\n```\n# now running the tests\ngo test ./...\n```\n\nAll 14 pass.",
+		// A sentence before the last that begins with a verb in -ing is a
+		// lead-in or a summary, not a step; the first two are answers of
+		// November 2026 that reading it as one would have flagged.
+		"Typing in Other now keeps checked picks. Single-pick questions are unchanged.",
+		"Assuming no further work needed — leaving the fix as is. No follow-up: fix verified and no next step selected.",
+		"Assuming we stop here with the fix in place for your review; nothing further started. " +
+			"No follow-up: you declined to pick a next step, so I'm leaving the tree as-is.",
+		// JSON for a program, quoting other text in a sentence before the last.
+		`{"item": "U1", "quote": "Now I'll save it. It runs later.", "problem": "says what it will do"}`,
 	}
 	for _, a := range answers {
 		if got := classifyReply(a, "stop", testToolNames); got.kind != replyAnswer {

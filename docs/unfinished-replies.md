@@ -197,6 +197,32 @@ machine, 14 are answers in JSON to programs that asked for JSON, and the
 other 14 are interactive replies from October and November; a wrong reading
 there costs one more request.
 
+### A step said before the last sentence
+
+On 11 December 2026 a Kvit Works turn on `muse-spark-1.3-contributor:high`
+(kvit-coder 0.7.6) read code for 56 seconds with 19 calls and ended, having
+changed nothing, on "I'm changing the Other box so typed text adds to your
+checked picks on multi-pick questions, and combining both when sending the
+answer. Single-pick questions keep the current either-or." The check read only
+the last sentence, which says what the change leaves alone, and took the reply
+for an answer. Later in the same session it took "The fast conversation tests
+pass. Now I'll locate and run the window-level question tests." followed by a
+line "(Tool use suppressed — commentary only.)" for an answer in the same way.
+
+A reply of up to 400 characters is now read sentence by sentence; a longer one
+is still read by its last sentence, because in a report a sentence about the
+next step before the last one is usually about work already done or left to
+the person. Over the 1,449 replies without a tool call in the sessions on the
+development machine that day, reading every sentence of a short reply flagged
+seven more. Three were stops: the two above and "Now implementing. First, the
+new `ui/clientlog` package:" of 8 October. The other four were answers, each
+flagged only because a sentence before the last began with a verb in -ing
+("Assuming no further work needed — leaving the fix as is. No follow-up: …",
+and two answers in JSON whose quoted text began "ruling R54" and "Pressing
+this records your answer"). Those signs are therefore left out before the last
+sentence, and a reply in JSON is not read this way; with both exclusions the
+reading flags the three stops and nothing else among the 1,449.
+
 ## Conclusion
 
 The rate at which `muse-spark-1.3-contributor` stops without a call rose

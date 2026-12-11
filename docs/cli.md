@@ -101,6 +101,16 @@ it as the answer, kvit-coder checks whether the reply is one of these:
 - it repeats the same few sentences over and over;
 - the endpoint reports it cut off by the output limit or otherwise incomplete.
 
+A reply longer than 400 characters is read for the next step by its last
+sentence only. A shorter one is read sentence by sentence, so that "I'm
+changing the Other box so typed text adds to your checked picks. Single-pick
+questions keep the current either-or." counts by its first sentence; before
+the last sentence, a sentence that only begins with a verb in -ing ("Assuming
+no further work needed") does not count, and a reply in JSON is not read
+this way. A short reply whose last sentence asks or is addressed to the person,
+or with a sentence saying the model will stop ("I'll wait for your answer"),
+is still an answer.
+
 Before the last sentence is read, what can trail it is set aside: emoji, a
 stray superscript digit, and words in another script than the reply, so that
 "… now reading the detailed evidence for each block. یه لحظه." is read by its

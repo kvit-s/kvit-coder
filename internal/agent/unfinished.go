@@ -287,7 +287,7 @@ func commandsAsText(text string) string {
 		return ""
 	}
 	last := lastSentence(lastParagraph(rest.String()))
-	if strings.HasSuffix(strings.TrimRight(last, ` )"'”’*_`), "?") || userFacing.MatchString(normalizeSentence(last)) {
+	if asksOrAddresses(last, normalizeSentence(last)) {
 		return ""
 	}
 	return fmt.Sprintf("%d shell commands as plain lines, the first %q", len(commands), shortenRunes(commands[0], 50))
@@ -393,7 +393,8 @@ var (
 	// an offer, or what they can do. Those end a turn on purpose.
 	userFacing = regexp.MustCompile(`\b(?:let me know|if you(?:'d| would)? (?:like|want|prefer|need)|would you like|do you want|want me to|shall i|should i|your call|up to you|say the word|you can|you could|you may|you might|you'll|you will|you should|you need)\b`)
 
-	// Strong signs, checked on the last sentence of a reply of any length.
+	// Strong signs, checked on the last sentence of a reply of any length, and
+	// on every sentence of a short one.
 	nextStepStarts = regexp.MustCompile(`^(?:(?:now|next|then)\b[,:]?\s*(?:[a-z]+ing\b|i'll\b|i will\b|i'm\b|i am\b|i (?:still )?(?:need|have) to\b|i must\b|let me\b|let's\b|on to\b|onto\b|to\b)|i still need to\b|let me\b|let's\b|let us\b|i'll\b|i will\b|i'm going to\b|i am going to\b|i'm about to\b|i am about to\b|i'm now\b|i am now\b|going to\b|about to\b|time to\b|still\s+[a-z]+ing\b|continuing\b|proceeding\b|moving on\b|on to\b|onto\b|turning to\b|starting (?:on|with)\b)`)
 	nextStepEnds   = regexp.MustCompile(`\b(?:next|shortly|in a moment|momentarily|in a minute)$`)
 	waitAMoment    = regexp.MustCompile(`\b(?:give me a (?:moment|minute|second|sec)|one moment|stand by|bear with me|hang on)\b`)
@@ -412,9 +413,10 @@ var (
 	// ("the compiler emits a warning"), not as a sentence.
 	emitTalk = regexp.MustCompile(`(?:^|[.!?;:—–]\s*|\s-\s+)emit(?:\s+(?:it|now|this|that|the (?:tool |shell )?(?:call|command)|with timeout \d+))*(?:[.!]|$)`)
 
-	// Weak signs, enough only in a short reply: a sentence that is a fragment
-	// led by a verb in -ing ("Working through the remaining blocks"), or says
-	// the work is under way.
+	// Weak signs, enough only in a short reply, where every sentence is read
+	// for them: a sentence that is a fragment led by a verb in -ing ("Working
+	// through the remaining blocks"), one that says what the model is doing
+	// ("I'm changing the Other box …"), or one that says the work is under way.
 	gerundStart   = regexp.MustCompile(`^([a-z]+ing)\b`)
 	imDoing       = regexp.MustCompile(`^i(?:'m| am)\s+(?:now\s+|still\s+)?[a-z]+ing\b`)
 	underWay      = regexp.MustCompile(`\b(?:nearly|almost) (?:finished|done|there)\b|\bin progress\b|\bstill working\b`)
@@ -428,6 +430,20 @@ var (
 // next, or "" when the reply reads as an answer. A stray superscript digit at
 // the very end (two replies in December 2026 ended in "⁶") counts as a sign in
 // a short reply: it is what is left when a call the model began is lost.
+//
+// A reply longer than shortReply is read by its last sentence only: in a
+// report, a sentence about the next step before the last one is usually about
+// work already done or work left to the person. A short reply is read sentence
+// by sentence, because its step can come first and be followed by a sentence
+// about something else. A turn of 11 December 2026 read code for a minute and
+// ended, having changed nothing, on "I'm changing the Other box so typed text
+// adds to your checked picks on multi-pick questions, and combining both when
+// sending the answer. Single-pick questions keep the current either-or.", whose
+// last sentence says what the change will leave alone; the same session later
+// ended "Now I'll locate and run the window-level question tests." with a line
+// "(Tool use suppressed — commentary only.)". A short reply is still an answer
+// when its last sentence asks or is addressed to the person, when one of its
+// sentences says the model will stop, or when it is shaped like a label.
 func announcesNextStep(text string, toolNames []string) string {
 	body, stray := trimStrayTail(text)
 	body = trimForeignTail(body)
@@ -440,7 +456,7 @@ func announcesNextStep(text string, toolNames []string) string {
 	if l == "" {
 		return ""
 	}
-	if strings.HasSuffix(strings.TrimRight(last, ` )"'”’*_`), "?") || userFacing.MatchString(l) {
+	if asksOrAddresses(last, l) {
 		return ""
 	}
 	if labelShaped(body, stray) {
@@ -454,38 +470,113 @@ func announcesNextStep(text string, toolNames []string) string {
 	} else if loc := emitTalk.FindStringIndex(np); loc != nil {
 		return quoteAround(np, loc[0], loc[1])
 	}
+	short := utf8.RuneCountInString(body) <= shortReply
+	switch readStep(l, short, true) {
+	case stepStops:
+		return ""
+	case stepAnnounced:
+		return shortenRunes(last, 80)
+	}
+	if !short {
+		return ""
+	}
+	if stray {
+		return shortenRunes(last, 80)
+	}
+	return earlierStep(body)
+}
+
+// stepReading is what one sentence says about the model's next step.
+type stepReading int
+
+const (
+	stepNone stepReading = iota
+	// stepAnnounced: the sentence says what the model will do next.
+	stepAnnounced
+	// stepStops: the sentence says the model will stop, leave something as it
+	// is, or wait for the person.
+	stepStops
+)
+
+// readStep reads one sentence, already normalized, for a sign that it says
+// what comes next. weak adds the signs that count only in a short reply.
+// gerunds adds the two that rest on the sentence beginning with a verb in -ing
+// ("Working through the remaining blocks", "Writing the sheet now").
+func readStep(l string, weak, gerunds bool) stepReading {
+	core := trailingPunct.ReplaceAllString(l, "")
+	if nextStepEnds.MatchString(core) || waitAMoment.MatchString(l) {
+		return stepAnnounced
+	}
 	// The step often follows a dash: "Collection looks complete — now pulling
 	// the summaries." Each clause is read as if it began the sentence.
 	clauses := clauseSplit.Split(l, -1)
-	core := trailingPunct.ReplaceAllString(l, "")
-	if nextStepEnds.MatchString(core) || waitAMoment.MatchString(l) {
-		return shortenRunes(last, 80)
-	}
 	for _, c := range clauses {
 		c = normalizeSentence(c)
 		if willStop.MatchString(c) {
-			return ""
+			return stepStops
 		}
-		if nextStepStarts.MatchString(c) || (gerundNow.MatchString(c) && isGerundStart(c)) {
-			return shortenRunes(last, 80)
+		if nextStepStarts.MatchString(c) || (gerunds && gerundNow.MatchString(c) && isGerundStart(c)) {
+			return stepAnnounced
 		}
 		if m := soIWill.FindStringSubmatch(c); m != nil && !stopVerbs[m[1]] {
-			return shortenRunes(last, 80)
+			return stepAnnounced
 		}
 	}
-	if utf8.RuneCountInString(body) > shortReply {
-		return ""
+	if !weak {
+		return stepNone
 	}
-	if stray || underWay.MatchString(l) {
-		return shortenRunes(last, 80)
+	if underWay.MatchString(l) {
+		return stepAnnounced
 	}
 	for _, c := range clauses {
 		c = normalizeSentence(c)
-		if imDoing.MatchString(c) || (isGerundStart(c) && !finiteVerb.MatchString(c)) {
-			return shortenRunes(last, 80)
+		if imDoing.MatchString(c) || (gerunds && isGerundStart(c) && !finiteVerb.MatchString(c)) {
+			return stepAnnounced
 		}
 	}
-	return ""
+	return stepNone
+}
+
+// earlierStep returns the first sentence of a short reply that says what the
+// model will do next, or "" when none does or one says it will stop. Code is
+// left out, and so is a sentence that asks or is addressed to the person,
+// which is not about the model's own next step. A reply in JSON is an answer
+// to a program, whose strings quote other text, and is not read.
+//
+// The signs that rest on a sentence beginning with a verb in -ing are left out
+// here. Before the last sentence such a sentence is usually a lead-in or a
+// summary: over the 1,449 replies without a tool call in the sessions on the
+// development machine on 11 December 2026, reading every sentence of a short
+// reply flagged seven more, and the four of them that were answers ("Assuming
+// no further work needed — leaving the fix as is. No follow-up: …", and JSON
+// quoting "ruling R54" and "Pressing this records your answer") were flagged
+// only by those signs.
+func earlierStep(body string) string {
+	if strings.HasPrefix(body, "{") || strings.HasPrefix(body, "[") {
+		return ""
+	}
+	found := ""
+	for _, s := range splitSentences(stripCode(body)) {
+		n := normalizeSentence(s)
+		if n == "" || asksOrAddresses(s, n) {
+			continue
+		}
+		switch readStep(n, true, false) {
+		case stepStops:
+			return ""
+		case stepAnnounced:
+			if found == "" {
+				found = s
+			}
+		}
+	}
+	return shortenRunes(found, 80)
+}
+
+// asksOrAddresses reports whether a sentence is a question or is addressed to
+// the person. s is the sentence as written, n the same normalized.
+func asksOrAddresses(s, n string) bool {
+	return strings.HasSuffix(strings.TrimRight(s, ` )"'”’*_`), "?") || userFacing.MatchString(n)
 }
 
 // labelShaped reports whether a reply is one short line with nothing closing
