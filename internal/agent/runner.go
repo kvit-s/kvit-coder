@@ -206,6 +206,13 @@ type runState struct {
 	// the nudges had run out; nil when the turn ended on an answer.
 	unfinished *replyVerdict
 
+	// askNextAskedAt is ToolContext.WorkDone when a question was last put to
+	// the person, or when the turn began; work recorded past it is not yet
+	// followed by a question. askNextReminders counts the reminders to ask
+	// sent since then (asknext.go).
+	askNextAskedAt   int
+	askNextReminders int
+
 	// Anomaly interrogation state (Improvement 2), per-task.
 	interrogationCount int
 	seenInterrogations map[string]bool
@@ -266,6 +273,9 @@ func (r *Runner) initRunState(rcfg RunConfig) *runState {
 		// sentence about a command into a command.
 		normalizer: llm.NewResponseNormalizer(r.toolCallExtractor(), r.cfg.LLM.MergeThinking),
 		comp:       newCompactionState(rcfg.Compaction, len(rcfg.Messages)),
+		// Work a context recorded before this run, as one kept across the
+		// REPL's turns has, belongs to turns that are over.
+		askNextAskedAt: r.toolCtx.WorkDone(),
 	}
 }
 

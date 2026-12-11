@@ -83,6 +83,15 @@ type ToolContext struct {
 	mutated        bool
 	changed        bool
 
+	// work counts the calls this context has made that wrote a file or ran a
+	// shell command that does more than look (NoteWork). It is narrower than
+	// changed, which every call to a tool that is not read-only sets,
+	// Question and MCP tools included. The agent loop compares it with its
+	// value when a question was last asked, to decide whether a turn owes a
+	// question about what to do next (agent.AskNext).
+	workMu sync.Mutex
+	work   int
+
 	// subagentChild marks a ToolContext that belongs to a Subagent child
 	// loop. A nested prompt has no UI and would wedge the turn, so every
 	// interactive path (ask_once/ask_always, /dev/tty, form asker,
@@ -564,11 +573,35 @@ func (tc *ToolContext) RecordEditedPath(absPath string) {
 		tc.ReadTracker.RecordRead(abs, tc.ReadTracker.CurrentMessageID())
 	}
 	tc.editedMu.Lock()
-	defer tc.editedMu.Unlock()
 	if tc.editedPaths == nil {
 		tc.editedPaths = map[string]bool{}
 	}
 	tc.editedPaths[abs] = true
+	tc.editedMu.Unlock()
+	tc.NoteWork()
+}
+
+// NoteWork records one call that wrote a file or ran a shell command that
+// does more than look. Every successful file write records one through
+// RecordEditedPath; the agent loop and Batch record the commands
+// (ChangingCommand), and Subagent records one for a child that did either.
+func (tc *ToolContext) NoteWork() {
+	if tc == nil {
+		return
+	}
+	tc.workMu.Lock()
+	defer tc.workMu.Unlock()
+	tc.work++
+}
+
+// WorkDone is how many calls NoteWork has recorded in this context.
+func (tc *ToolContext) WorkDone() int {
+	if tc == nil {
+		return 0
+	}
+	tc.workMu.Lock()
+	defer tc.workMu.Unlock()
+	return tc.work
 }
 
 // EditedPaths returns the absolute paths this context mutated, sorted for

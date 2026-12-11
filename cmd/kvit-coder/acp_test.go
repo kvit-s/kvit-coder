@@ -1045,3 +1045,102 @@ func TestACPSubagentWorkIsReportedToAClientThatShowsIt(t *testing.T) {
 		}
 	})
 }
+
+// TestACPAskNext: with _meta.kvit.askNext on session/new, a turn that writes a
+// file and ends on a prose report is sent back, within the same prompt, to ask
+// what to do next; the report stays as it was sent, the prompt says a closing
+// question is not asking permission, and reloading the session does not show
+// the reminder as something the person said. Without the key the same turn
+// ends on its report.
+func TestACPAskNext(t *testing.T) {
+	reminder := "ended without asking what to do next"
+	run := func(t *testing.T, askNext bool) (*acpFixture, *acpClient, string, map[string]any) {
+		f := newACPFixture(t, "")
+		c := startACP(t, f.config)
+		c.call("initialize", map[string]any{
+			"protocolVersion":    1,
+			"clientCapabilities": map[string]any{"elicitation": map[string]any{"form": map[string]any{}}},
+		})
+		params := map[string]any{"cwd": f.workspace, "mcpServers": []any{}}
+		if askNext {
+			params["_meta"] = map[string]any{"kvit": map[string]any{"askNext": true}}
+		}
+		id := c.call("session/new", params)["sessionId"].(string)
+		c.form = func(map[string]any) map[string]any {
+			return map[string]any{"action": "accept", "content": map[string]any{"q01": "Stop here"}}
+		}
+		f.endpoint.script(
+			toolReply("call_write", "Write", map[string]any{"path": "notes.txt", "text": "teal\n"}),
+			textReply("Wrote notes.txt."),
+			toolReply("call_ask", "Question", map[string]any{"questions": []any{map[string]any{
+				"question": "What next?", "header": "Next",
+				"options": []any{map[string]any{"label": "Add tests"}, map[string]any{"label": "Stop here"}},
+			}}}),
+			textReply("Stopping here."),
+		)
+		result := c.call("session/prompt", textPrompt(id, "Write teal into notes.txt."))
+		return f, c, id, result
+	}
+
+	t.Run("on", func(t *testing.T) {
+		f, c, id, result := run(t, true)
+		f.endpoint.mu.Lock()
+		requests := append([]map[string]any(nil), f.endpoint.requests...)
+		f.endpoint.mu.Unlock()
+		if len(requests) != 4 {
+			t.Fatalf("%d model requests, want 4", len(requests))
+		}
+		third, _ := json.Marshal(requests[2]["messages"])
+		if !strings.Contains(string(third), reminder) {
+			t.Errorf("the request after the report has no reminder: %s", third)
+		}
+		system, _ := json.Marshal(requests[0]["messages"].([]any)[0])
+		if !strings.Contains(string(system), "Offering next steps this way is not asking permission") {
+			t.Error("the system prompt does not say a closing question is not asking permission")
+		}
+		if len(c.forms) != 1 {
+			t.Errorf("%d questions put to the client, want 1", len(c.forms))
+		}
+		var said []string
+		for _, u := range c.updates {
+			if u["sessionUpdate"] == "agent_message_chunk" {
+				said = append(said, u["content"].(map[string]any)["text"].(string))
+			}
+		}
+		if len(said) != 2 || said[0] != "Wrote notes.txt." || said[1] != "Stopping here." {
+			t.Errorf("the client was shown %q", said)
+		}
+		if ended := result["_meta"].(map[string]any)["kvit"].(map[string]any)["ended"]; ended != "answer" {
+			t.Errorf("ended %v, want answer", ended)
+		}
+
+		again := startACP(t, f.config)
+		again.call("initialize", map[string]any{"protocolVersion": 1})
+		again.call("session/load", map[string]any{"sessionId": id, "cwd": f.workspace, "mcpServers": []any{}})
+		for _, u := range again.updates {
+			if u["sessionUpdate"] != "user_message_chunk" {
+				continue
+			}
+			if text := u["content"].(map[string]any)["text"].(string); strings.Contains(text, reminder) {
+				t.Errorf("the reloaded session shows the reminder as the person's: %q", text)
+			}
+		}
+	})
+
+	t.Run("off", func(t *testing.T) {
+		f, c, _, _ := run(t, false)
+		f.endpoint.mu.Lock()
+		n := len(f.endpoint.requests)
+		last, _ := json.Marshal(f.endpoint.requests[n-1])
+		f.endpoint.mu.Unlock()
+		if n != 2 {
+			t.Errorf("%d model requests, want 2", n)
+		}
+		if strings.Contains(string(last), reminder) || strings.Contains(string(last), "not asking permission") {
+			t.Error("a session without askNext was reminded or told about closing questions")
+		}
+		if len(c.forms) != 0 {
+			t.Errorf("%d questions put to the client, want none", len(c.forms))
+		}
+	})
+}

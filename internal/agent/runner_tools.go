@@ -37,6 +37,15 @@ func (r *Runner) executeTools(
 	state.totalToolCalls += len(toolCalls)
 	toolCalls = questionsLast(r.registry, toolCalls)
 
+	// A question in this round follows the round's other calls, as
+	// questionsLast orders them: the model sent them together.
+	askedQuestion := false
+	defer func() {
+		if askedQuestion {
+			r.noteQuestionAsked(state)
+		}
+	}()
+
 	// Tell the Subagent tool how many iterations the parent has left, so
 	// child_max = min(cfg max, parent remaining). Set once per round of
 	// calls: Batch passes the same context through, so delegation through a
@@ -92,11 +101,18 @@ func (r *Runner) executeTools(
 		// only when one of those calls changed something. Recording both here,
 		// per call, is what tells a turn that edited a file apart from one
 		// that only ran ls.
-		switch tool := r.registry.Get(internalName); {
+		tool := r.registry.Get(internalName)
+		switch {
 		case tools.Changes(tool, json.RawMessage(tc.Function.Arguments)):
 			r.toolCtx.NoteChange()
 		case tools.Mutates(tool):
 			r.toolCtx.NoteMutatingTool()
+		}
+		// What decides whether the turn owes a question about what to do
+		// next: commands that do more than look, and questions asked.
+		r.noteWork(tool, tc.Function.Arguments)
+		if r.asksQuestion(tc) {
+			askedQuestion = true
 		}
 	}
 

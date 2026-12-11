@@ -130,6 +130,10 @@ type acpSession struct {
 	mcpServers  []config.MCPServerConfig
 	extraPrompt string
 	policy      *kvitPolicy
+	// askNext is _meta.kvit.askNext: a turn that wrote files or ran commands
+	// is sent back to ask what to do next when it ends without asking
+	// (config.AgentConfig.AskNext).
+	askNext bool
 	// model is the catalogue entry chosen, empty for the config's default;
 	// effort is the effort chosen, nil for the entry's default.
 	model  string
@@ -274,7 +278,8 @@ type sessionParamMeta struct {
 	// SystemPrompt is a string, or an object whose `append` is the text.
 	SystemPrompt json.RawMessage `json:"systemPrompt"`
 	Kvit         *struct {
-		Policy *kvitPolicy `json:"policy"`
+		Policy  *kvitPolicy `json:"policy"`
+		AskNext bool        `json:"askNext"`
 	} `json:"kvit"`
 }
 
@@ -300,6 +305,11 @@ func (m *sessionParamMeta) policy() *kvitPolicy {
 		return nil
 	}
 	return m.Kvit.Policy
+}
+
+// askNext is _meta.kvit.askNext, false when it is absent.
+func (m *sessionParamMeta) askNext() bool {
+	return m != nil && m.Kvit != nil && m.Kvit.AskNext
 }
 
 type acpEnvVariable struct {
@@ -375,6 +385,7 @@ func (a *acpAgent) adopt(id string, p sessionParams) (*acpSession, error) {
 	s.mcpServers = servers
 	s.extraPrompt = p.Meta.systemPrompt()
 	s.policy = p.Meta.policy()
+	s.askNext = p.Meta.askNext()
 	return s, nil
 }
 
@@ -970,7 +981,7 @@ func (a *acpAgent) prompt(ctx context.Context, params json.RawMessage) (any, err
 
 func (a *acpAgent) runPrompt(ctx context.Context, s *acpSession, text string, images []acpImage) (any, error) {
 	s.mu.Lock()
-	model, cwd, extra, policy := s.model, s.cwd, s.extraPrompt, s.policy
+	model, cwd, extra, policy, askNext := s.model, s.cwd, s.extraPrompt, s.policy, s.askNext
 	servers := append([]config.MCPServerConfig(nil), s.mcpServers...)
 	effort := &stringFlag{}
 	if s.effort != nil {
@@ -1004,6 +1015,7 @@ func (a *acpAgent) runPrompt(ctx context.Context, s *acpSession, text string, im
 			if policy != nil {
 				policy.apply(cfg, cwd)
 			}
+			cfg.Agent.AskNext = askNext
 			for _, server := range servers {
 				if !hasMCPServer(cfg, server.Name) {
 					cfg.MCP.Servers = append(cfg.MCP.Servers, server)

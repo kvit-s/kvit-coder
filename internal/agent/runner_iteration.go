@@ -86,6 +86,13 @@ func (r *Runner) handleFinalAnswer(
 		return true // shouldContinue
 	}
 
+	// A turn that wrote files or ran commands, for a client that asked for
+	// it, ends with a question about what to do next. The reply stays as it
+	// was sent; the model is told to ask now.
+	if r.remindToAskNext(assistantMsg, state) {
+		return true // shouldContinue
+	}
+
 	// The divider separates the step progress from the final answer and
 	// carries the turn timing, so nothing prints after the answer itself.
 	totalTime := time.Since(state.requestStartTime)

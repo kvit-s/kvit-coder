@@ -625,11 +625,31 @@ func (g *Generator) mechanisms(ctx *PromptContext) string {
 		items = append(items, "- Waiting with Observe.wait costs one tool call however long it takes. "+
 			"Checking with Shell.output in a loop costs a full round of thinking every time, so prefer waiting.")
 	}
+	// A client that shows questions as buttons asks for every turn that did
+	// work to end with one (agent.AskNext). The guidance on asking says so,
+	// since without it "do not ask permission" reads as forbidding that
+	// question.
+	askNext := g.cfg.Agent.AskNext
+	if askNext {
+		items = append(items, "- A turn that changed files or ran commands ends with a question about what "+
+			"to do next, asked with your tool for asking questions: two to four next steps you would carry "+
+			"out, and one that stops there. Offering next steps this way is not asking permission. When a "+
+			"reply ends such a turn without that question, you are reminded and asked for it; when nothing "+
+			"could follow, end the reply with a last line `No follow-up: <why>.`")
+	}
 	if g.cfg.Tools.Question.Enabled {
-		items = append(items, "- Ask with Question when the answer changes what you build and the code "+
-			"cannot tell you. Do not ask what reading a file would answer, and do not ask permission to do "+
-			"what you were asked to do. Put every question you have in one call. If no one answers, proceed "+
-			"on your own judgement and say what you assumed.")
+		if askNext {
+			items = append(items, "- Ask with Question when the answer changes what you build and the code "+
+				"cannot tell you, and to end a turn as above. Do not ask what reading a file would answer, and "+
+				"do not ask permission to do what you were asked to do; a closing question offering next steps "+
+				"is not that. Put every question you have in one call. If no one answers, proceed on your own "+
+				"judgement and say what you assumed.")
+		} else {
+			items = append(items, "- Ask with Question when the answer changes what you build and the code "+
+				"cannot tell you. Do not ask what reading a file would answer, and do not ask permission to do "+
+				"what you were asked to do. Put every question you have in one call. If no one answers, proceed "+
+				"on your own judgement and say what you assumed.")
+		}
 	}
 	if g.cfg.Tools.Batch.Enabled {
 		items = append(items, "- When the next few calls are already decided and none depends on another's "+

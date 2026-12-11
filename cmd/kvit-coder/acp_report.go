@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/kvit-s/kvit-coder/internal/agent"
 	"github.com/kvit-s/kvit-coder/internal/llm"
 	"github.com/kvit-s/kvit-coder/internal/procs"
 	"github.com/kvit-s/kvit-coder/internal/tools"
@@ -193,8 +194,10 @@ func (r *turnReporter) message(m llm.Message, replay bool) {
 	switch m.Role {
 	case llm.RoleUser:
 		// A live turn's prompt came from the client; a follower message
-		// carrying a tool's pictures is not the person's.
-		if replay && strings.TrimSpace(m.Content) != "" && !strings.HasPrefix(m.Content, "[Attachment from ") {
+		// carrying a tool's pictures is not the person's, and neither is the
+		// reminder to ask what to do next that _meta.kvit.askNext adds.
+		if replay && strings.TrimSpace(m.Content) != "" && !strings.HasPrefix(m.Content, "[Attachment from ") &&
+			!agent.IsAskNextReminder(m.Content) {
 			r.update(map[string]any{"sessionUpdate": "user_message_chunk", "content": textContent(m.Content)})
 		}
 	case llm.RoleAssistant:

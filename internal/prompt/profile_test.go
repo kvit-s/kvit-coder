@@ -125,3 +125,35 @@ func TestEnvironmentBlockDescribesThisSession(t *testing.T) {
 		t.Errorf("the environment block does not list the workspace root:\n%s", env)
 	}
 }
+
+// TestAskNextGuidance: with the client's switch on, the guidance on asking
+// says a turn that did work ends with a question about what to do next and
+// that this is not asking permission; without it the guidance is as before.
+func TestAskNextGuidance(t *testing.T) {
+	off := generate(t, promptTestConfig("strong"))
+	cfg := promptTestConfig("strong")
+	cfg.Agent.AskNext = true
+	on := generate(t, cfg)
+
+	for _, wanted := range []string{
+		"A turn that changed files or ran commands ends with a question about what to do next",
+		"Offering next steps this way is not asking permission",
+		"`No follow-up: <why>.`",
+		"a closing question offering next steps is not that",
+	} {
+		if !strings.Contains(on, wanted) {
+			t.Errorf("with askNext the prompt lacks %q", wanted)
+		}
+		if strings.Contains(off, wanted) {
+			t.Errorf("without askNext the prompt has %q", wanted)
+		}
+	}
+	plain := "Do not ask what reading a file would answer, and do not ask permission to do " +
+		"what you were asked to do. Put every question"
+	if !strings.Contains(off, plain) {
+		t.Error("without askNext the Question guidance changed")
+	}
+	if strings.Contains(on, plain) {
+		t.Error("with askNext the Question guidance still forbids asking without the exception")
+	}
+}

@@ -57,7 +57,19 @@ func (t *QuestionTool) Description() string {
 		"Put every question you have in one call: each separate call costs a full replay of " +
 		"the conversation and another round of thinking. Ask when the answer changes what you " +
 		"build and the code cannot tell you; do not ask what reading a file would answer, and " +
-		"do not ask permission to do the thing you were asked to do."
+		"do not ask permission to do the thing you were asked to do." + t.askNextNote()
+}
+
+// askNextNote is what the description and the prompt section add when the
+// client holds every turn that did work to ending with a question about what
+// to do next (agent.AskNext): the advice against asking permission would
+// otherwise read as forbidding that question.
+func (t *QuestionTool) askNextNote() string {
+	if t.cfg == nil || !t.cfg.Agent.AskNext {
+		return ""
+	}
+	return " A question at the end of a turn that changed files or ran commands, offering two to " +
+		"four next steps and one that stops there, is not asking permission: ask it."
 }
 
 func (t *QuestionTool) JSONSchema() map[string]any {
@@ -119,7 +131,7 @@ result. Put every question you have in one call. Ask when the answer changes
 what you build and the code cannot tell you; do not ask what reading would
 answer, and do not ask permission to do what you were asked to do. When no one
 answers you are told so, and are expected to proceed on your own judgement and
-say what you assumed.`
+say what you assumed.` + t.askNextNote()
 }
 
 // SelfTimeout opts out of the loop's blanket 15-second tool timeout: waiting

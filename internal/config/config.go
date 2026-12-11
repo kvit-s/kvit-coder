@@ -289,6 +289,16 @@ type AgentConfig struct {
 	// the first one, still reporting it as unfinished (docs/cli.md).
 	UnfinishedNudges *int `yaml:"unfinished_nudges"`
 
+	// AskNext holds a turn that wrote files or ran a command that does more
+	// than look to ending with a question about what to do next: a reply with
+	// no tool call that ends such a turn without one is answered with a
+	// reminder to ask, at most twice in a row (internal/agent/asknext.go). It
+	// is not a config key. An ACP client turns it on for its sessions with
+	// _meta.kvit.askNext, because only a client that shows the question as
+	// buttons has a use for it; a -p run, the REPL and other clients never
+	// have it.
+	AskNext bool `yaml:"-"`
+
 	AgentFile string `yaml:"agent_file"`
 
 	ProjectInstructions ProjectInstructionsConfig `yaml:"project_instructions"`

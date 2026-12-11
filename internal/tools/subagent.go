@@ -548,6 +548,11 @@ func (t *SubagentTool) finishCollect(childCtx *ToolContext) {
 	if childCtx.ChangedThisTurn() && t.toolCtx != nil {
 		t.toolCtx.NoteChange()
 	}
+	// A child that wrote files or ran commands did that work for the parent's
+	// turn, which then owes a question about what to do next as if it had.
+	if childCtx.WorkDone() > 0 && t.toolCtx != nil {
+		t.toolCtx.NoteWork()
+	}
 	// Staleness handoff: the parent must re-read every file the child
 	// edited before editing it (spec/subagents-phase2.md section 1).
 	// RequireReRead is a no-op for an empty set.
@@ -672,6 +677,9 @@ func FloorChildConfig(cfg *config.Config, maxIters int) *config.Config {
 	}
 	cp := *cfg
 	cp.Agent.MaxIterations = maxIters
+	// A child answers its parent, not a person, so it owes no question
+	// about what to do next.
+	cp.Agent.AskNext = false
 	if cp.Tools.Edit.ReadBeforeEditMsgs < maxIters {
 		cp.Tools.Edit.ReadBeforeEditMsgs = maxIters
 	}

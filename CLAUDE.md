@@ -142,7 +142,11 @@ next step, a call written as text, a repetition loop or a cut-off, and answers
 such a reply with a nudge to go on (`agent.unfinished_nudges`, default 3). The
 run's last line and exit status say how the turn ended (`docs/cli.md`, "How a
 turn ended"), and programs that run kvit-coder headless act on both. Why it
-exists is in `docs/unfinished-replies.md`.
+exists is in `docs/unfinished-replies.md`. An ACP client that sends
+`_meta.kvit.askNext` adds a second check (`internal/agent/asknext.go`): a turn
+that wrote a file or ran a command that does more than look, and asked no
+question since, is told to ask what to do next before it may end, at most
+twice in a row.
 
 **Tool specs are sorted deterministically on purpose.** The prompt prefix must
 stay byte-identical between requests so the server-side cache keeps hitting. Do

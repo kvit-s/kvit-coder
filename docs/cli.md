@@ -180,6 +180,25 @@ and writes its output into its tool result.
   refuses any path outside them, makes the workspace read-only unless a
   writable root covers it, and switches off the editing tools when nothing is
   writable and the shell and background process tools when `shell` is false.
+- `_meta.kvit.askNext: true` on `session/new`, `session/resume` or
+  `session/load` asks for every turn that did work to end with a question
+  about what to do next, for a client that shows such a question as buttons.
+  When the model replies with no tool call, the reply reads as its answer
+  ([How a turn ended](#how-a-turn-ended)), and since the turn began or since
+  the last question in it the model wrote a file or ran a `Shell` or
+  `Shell.start` command that does more than look (anything but programs such
+  as `cat`, `ls`, `grep`, `rg`, `find` without `-delete` or `-exec`, and
+  `git status`, `log`, `diff` or `show`), the reply stays as it was sent and
+  the model is told, in a `<system-reminder>`, to ask now with its tool for
+  asking questions: two to four next steps and one that stops there. A
+  question through `Question` or through `ask_user` on the client's MCP
+  server named `kvit-works`, or a reply with a line beginning `No follow-up`,
+  owes nothing more. After two reminders with no question between them the
+  turn ends on the reply, as it would without the key. Each reminder is
+  logged (`reply ended a turn that did work without asking what to do next`),
+  and a reloaded session does not show it as something the person said.
+  With the key the system prompt and the `Question` tool's description say
+  that such a question is not asking permission; without it nothing changes.
 
 ## kvit-coder-ui
 

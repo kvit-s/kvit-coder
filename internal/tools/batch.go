@@ -11,6 +11,7 @@ import (
 
 	"github.com/kvit-s/kvit-coder/internal/config"
 	"github.com/kvit-s/kvit-coder/internal/llm"
+	"github.com/kvit-s/kvit-coder/internal/permissions"
 )
 
 // maxBatchCalls bounds one Batch. A batch is for the handful of independent
@@ -526,6 +527,9 @@ func (t *BatchTool) Call(ctx context.Context, args json.RawMessage) (any, error)
 			} else {
 				tc.NoteMutatingTool()
 			}
+			if ChangingCommand(tool, call.Args) {
+				tc.NoteWork()
+			}
 			sequential = append(sequential, i)
 			continue
 		}
@@ -631,4 +635,32 @@ func Changes(t Tool, args json.RawMessage) bool {
 		return false
 	}
 	return true
+}
+
+// ChangingCommand reports whether this call runs a shell command that does
+// more than look: a Shell, Shell.advanced or Shell.start call whose command is
+// not one permissions.ReadOnly vouches for (cat, ls, grep, rg, find without
+// -delete or -exec, git status or diff, and the like). It is what counts as
+// running a command when deciding whether a turn owes a question about what
+// to do next. Shell.start is judged on its command alone, though starting a
+// process counts as a change for Changes.
+func ChangingCommand(t Tool, args json.RawMessage) bool {
+	if t == nil {
+		return false
+	}
+	switch t.Name() {
+	case "Shell", "Shell.advanced":
+		// Their own parser takes the lenient argument forms they accept.
+		r, ok := t.(ReadOnlyCaller)
+		return !ok || !r.ReadOnlyCall(args)
+	case "Shell.start":
+		var p struct {
+			Command string `json:"command"`
+		}
+		if json.Unmarshal(args, &p) != nil {
+			return true
+		}
+		return !permissions.ReadOnly(p.Command)
+	}
+	return false
 }
