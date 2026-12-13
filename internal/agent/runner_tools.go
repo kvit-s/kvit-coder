@@ -370,9 +370,11 @@ func (r *Runner) executeSingleTool(
 	// Attachments ride on a follower user message, never on the tool message:
 	// the Responses backend has no multimodal tool output, and keeping tool
 	// results text means the loop detector, interrogation and backtracking
-	// all keep working on strings.
+	// all keep working on strings. The message waits until every call of
+	// this reply has its result (releaseHeldImages): an endpoint refuses a
+	// user message between the results of one reply.
 	if len(toolImages) > 0 {
-		state.messages = append(state.messages, toolImageMessage(internalName, toolImages))
+		state.heldImages = append(state.heldImages, toolImageMessage(internalName, toolImages))
 	}
 
 	isError := toolErr != nil || strings.HasPrefix(content, "Error:") || strings.Contains(content, "\"success\": false")
@@ -384,9 +386,13 @@ func (r *Runner) executeSingleTool(
 	return result
 }
 
+// attachmentPrefix begins the text of every message toolImageMessage makes,
+// which is how a later step tells such a message from one a person wrote.
+const attachmentPrefix = "[Attachment from "
+
 // toolImageMessage carries a tool's image attachments to the model as a user
-// message following the tool result, with one summary line per image so the
-// transcript reads without the pixels.
+// message after the reply's tool results, with one summary line per image so
+// the transcript reads without the pixels.
 func toolImageMessage(toolName string, images []llm.ImagePart) llm.Message {
 	lines := make([]string, 0, len(images))
 	for _, img := range images {
@@ -394,9 +400,30 @@ func toolImageMessage(toolName string, images []llm.ImagePart) llm.Message {
 	}
 	return llm.Message{
 		Role:    llm.RoleUser,
-		Content: fmt.Sprintf("[Attachment from %s: the following image(s). Refer to them by file name.]\n%s", toolName, strings.Join(lines, "\n")),
+		Content: fmt.Sprintf("%s%s: the following image(s). Refer to them by file name.]\n%s", attachmentPrefix, toolName, strings.Join(lines, "\n")),
 		Images:  images,
 	}
+}
+
+// releaseHeldImages appends the picture messages this reply's tools brought
+// back, in the order of the calls, after every tool result of the reply, and
+// writes them to the session. opencode.ai's Responses endpoint refuses a
+// request with a user message between the results of one reply once two or
+// more results follow it, and chat completions refuses any message there.
+// They are written now, as they are, because a refused request can take the
+// pictures off them in memory (leaveOutImages) before the next write.
+func (r *Runner) releaseHeldImages(state *runState) {
+	if len(state.heldImages) == 0 {
+		return
+	}
+	state.messages = append(state.messages, state.heldImages...)
+	state.heldImages = nil
+	r.flush(state)
+}
+
+// isAttachment reports whether m is a picture message toolImageMessage made.
+func isAttachment(m llm.Message) bool {
+	return m.Role == llm.RoleUser && strings.HasPrefix(m.Content, attachmentPrefix)
 }
 
 // displayTimeout extracts a timeout in seconds from raw tool args, accepting

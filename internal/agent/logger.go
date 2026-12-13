@@ -57,6 +57,17 @@ func NewLogger(logPath string, development bool) (*Logger, error) {
 	return &Logger{zap: logger}, nil
 }
 
+// RequestRefused logs a request the model endpoint answered with an error
+// status: the status, the endpoint's message, and the messages sent as
+// llm.DescribeMessages describes them, roles and sizes without content.
+func (l *Logger) RequestRefused(status int, message, sent string) {
+	l.zap.Warn("request refused",
+		zap.Int("status", status),
+		zap.String("message", message),
+		zap.String("sent", sent),
+	)
+}
+
 // Close syncs the logger (should be called on shutdown).
 func (l *Logger) Close() error {
 	return l.zap.Sync()

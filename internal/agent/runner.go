@@ -174,6 +174,9 @@ type runState struct {
 	// failure is what ended this turn without an answer, recorded where it
 	// happened so the loop can report it once the loop is over.
 	failure error
+	// heldImages are the picture messages the current reply's tools brought
+	// back, waiting for the reply's last tool result (releaseHeldImages).
+	heldImages []llm.Message
 	// persistedUpTo is how much of messages has already reached the session.
 	// Everything after it is what the current iteration has produced.
 	persistedUpTo int

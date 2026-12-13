@@ -9,6 +9,7 @@ import (
 
 	"github.com/kvit-s/kvit-coder/internal/llm"
 	"github.com/kvit-s/kvit-coder/internal/ui"
+	"go.uber.org/zap"
 )
 
 // slowRequestNotice is how often to say how long a model request has been
@@ -143,6 +144,14 @@ func (r *Runner) handleLLMError(ctx context.Context, err error, state *runState,
 
 	errStr := err.Error()
 
+	// The log says what the endpoint refused: its status, its message and the
+	// shape of the messages sent, without their content. Nothing else records
+	// the request, and the terminal shows only the message.
+	var refused *llm.StatusError
+	if errors.As(err, &refused) {
+		r.logger.RequestRefused(refused.Code, llm.ProviderMessage(refused.Body), refused.Sent)
+	}
+
 	// A request the endpoint refused as longer than the window is compacted
 	// and sent again, once per refusal.
 	if r.compactAfterOverflow(ctx, err, state) {
@@ -164,6 +173,22 @@ func (r *Runner) handleLLMError(ctx context.Context, err error, state *runState,
 		return result, nil
 	}
 
+	// A request with pictures in it that is refused goes again without them,
+	// and the model is told which it has not seen. Moving them is not left to
+	// try: the client already sends every picture after the last tool result
+	// of its reply (llm.AttachmentsAfterResults), so a refusal now is about
+	// the pictures themselves, as from a model that reads none, and the
+	// retries below, which keep them, would each be refused alike.
+	if strings.Contains(errStr, "API error 400") {
+		if n := leaveOutImages(state.messages, providerText(err)); n > 0 {
+			r.writer.Warn(fmt.Sprintf("request with %d %s refused (%s); sending it again without %s, and telling the model",
+				n, pluralWord(n, "picture", "pictures"), refusalStatus(err), pluralWord(n, "it", "them")))
+			r.logger.Info("request sent again without its pictures", zap.Int("images", n))
+			result.shouldContinue = true
+			return result, nil
+		}
+	}
+
 	// Handle 400 errors (likely context overflow)
 	if strings.Contains(errStr, "API error 400") && state.contextOverflowRetries < maxContextOverflowRetries {
 		state.contextOverflowRetries++
@@ -171,7 +196,7 @@ func (r *Runner) handleLLMError(ctx context.Context, err error, state *runState,
 			state.contextOverflowRetries, maxContextOverflowRetries))
 
 		// Replace all recent tool result messages with server error
-		for j := len(state.messages) - 1; j >= 0 && state.messages[j].Role == llm.RoleTool; j-- {
+		for _, j := range trailingResults(state.messages) {
 			state.messages[j].Content = "[Server error processing tool output. The command ran successfully but the output cannot be processed by the server. You can try running the same command again or try a different approach.]"
 		}
 
@@ -197,7 +222,7 @@ func (r *Runner) handleLLMError(ctx context.Context, err error, state *runState,
 		r.writer.Warn(fmt.Sprintf("server error persists, trying different approach (%d/%d)",
 			state.differentApproachAttempts, maxDifferentApproachAttempts))
 
-		for j := len(state.messages) - 1; j >= 0 && state.messages[j].Role == llm.RoleTool; j-- {
+		for _, j := range trailingResults(state.messages) {
 			state.messages[j].Content = "[Server error: Unable to process tool output after multiple retries.]"
 		}
 
@@ -422,4 +447,67 @@ func (r *Runner) checkThinkingArrives(state *runState) {
 	r.writer.Warn(fmt.Sprintf(
 		"merge_thinking on but no readable reasoning in %d answers (encrypted thinking, summaries only)",
 		state.responsesSeen))
+}
+
+// trailingResults is the positions of the tool results that end the
+// conversation, counting from the last, with the picture messages after them
+// passed over: those come after a reply's results (releaseHeldImages).
+func trailingResults(msgs []llm.Message) []int {
+	j := len(msgs) - 1
+	for j >= 0 && isAttachment(msgs[j]) {
+		j--
+	}
+	var out []int
+	for ; j >= 0 && msgs[j].Role == llm.RoleTool; j-- {
+		out = append(out, j)
+	}
+	return out
+}
+
+// leaveOutImages takes every picture off msgs, in place, and adds to each
+// message that had one a line telling the model it was not sent and why. It
+// returns how many pictures it took off. The session file keeps them, so a
+// later turn sends them again and, if they are refused again, leaves them out
+// again.
+func leaveOutImages(msgs []llm.Message, reason string) int {
+	n := 0
+	for i := range msgs {
+		k := len(msgs[i].Images)
+		if k == 0 {
+			continue
+		}
+		n += k
+		msgs[i].Images = nil
+		msgs[i].Content += fmt.Sprintf("\n[Not sent: the endpoint refused the request with %s in it (%s), so it was sent again without %s. You have not seen %s.]",
+			pluralWord(k, "this picture", "these pictures"), ui.SingleLine(reason, 200),
+			pluralWord(k, "it", "them"), pluralWord(k, "it", "them"))
+	}
+	return n
+}
+
+// providerText is the endpoint's own message in a refusal, or the error's
+// text when it is not one.
+func providerText(err error) string {
+	var refused *llm.StatusError
+	if errors.As(err, &refused) {
+		return fmt.Sprintf("API error %d: %s", refused.Code, llm.ProviderMessage(refused.Body))
+	}
+	return err.Error()
+}
+
+// refusalStatus is "API error <code>" for a refusal, without the endpoint's
+// message, which the lines after it and the log already give.
+func refusalStatus(err error) string {
+	var refused *llm.StatusError
+	if errors.As(err, &refused) {
+		return fmt.Sprintf("API error %d", refused.Code)
+	}
+	return "API error 400"
+}
+
+func pluralWord(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }

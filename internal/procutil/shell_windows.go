@@ -66,6 +66,20 @@ func gitInstallPathFromRegistry() string {
 	return ""
 }
 
+// ShellEnv is the environment to start shell with: env, or this process's
+// environment when env is nil, with the directories of the shell's own
+// programs put at the front of PATH (shellToolDirs). Without them Git for
+// Windows' sh.exe finds no ls, cat or head.
+func ShellEnv(shell string, env []string) []string {
+	if env == nil {
+		env = os.Environ()
+	}
+	return prependPath(env, shellToolDirs(shell, func(dir string) bool {
+		fi, err := os.Stat(dir)
+		return err == nil && fi.IsDir()
+	}))
+}
+
 // ShellNameForPrompt reports the resolved shell for the environment prompt
 // block, so transcripts say what ran. Empty when no shell resolves.
 func ShellNameForPrompt() string {

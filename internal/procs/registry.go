@@ -284,7 +284,7 @@ func (r *Registry) start(command, cwd, name string, every int, report, until str
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	cmd.Stdin = nil
-	cmd.Env = append(os.Environ(), "KVIT_EXIT_FILE="+r.exitPath(id))
+	cmd.Env = procutil.ShellEnv(shell, append(os.Environ(), "KVIT_EXIT_FILE="+r.exitPath(id)))
 	// Detach detaches the process into its own session (Setsid on unix,
 	// CREATE_NEW_PROCESS_GROUP on Windows), so it neither dies with the
 	// turn nor receives the terminal's ctrl-c, and killing it takes

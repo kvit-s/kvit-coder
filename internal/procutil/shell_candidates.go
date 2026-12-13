@@ -64,3 +64,82 @@ func shellSearchBases(getenv func(string) string) []string {
 	bases = append(bases, `C:\Program Files`, `C:\Program Files (x86)`)
 	return bases
 }
+
+// shellToolDirs is the directories holding the programs a POSIX shell on
+// Windows expects to find, for the sh.exe at shell, in the order Git Bash puts
+// them on PATH: <root>\mingw64\bin, <root>\usr\bin, then sh.exe's own
+// directory, where <root> is the install above usr\bin or bin. Only those
+// isDir confirms are kept, each once. A bare name yields nothing.
+//
+// Git for Windows' sh.exe started directly, as kvit-coder starts it, does not
+// run Git Bash's profile: it takes the Windows PATH as it is, and a default
+// install has only Git\cmd there. Its ls, cat and head are in Git\usr\bin, so
+// every command but the shell's built-ins fails with "command not found".
+func shellToolDirs(shell string, isDir func(string) bool) []string {
+	dir, ok := splitDir(strings.ReplaceAll(shell, "/", "\\"))
+	if !ok {
+		return nil
+	}
+	var candidates []string
+	lower := strings.ToLower(dir)
+	switch {
+	case strings.HasSuffix(lower, `\usr\bin`):
+		root := dir[:len(dir)-len(`\usr\bin`)]
+		candidates = append(candidates, root+`\mingw64\bin`, dir)
+	case strings.HasSuffix(lower, `\bin`):
+		root := dir[:len(dir)-len(`\bin`)]
+		candidates = append(candidates, root+`\mingw64\bin`, root+`\usr\bin`, dir)
+	default:
+		candidates = append(candidates, dir)
+	}
+	var out []string
+	for _, c := range candidates {
+		if !containsFold(out, c) && isDir(c) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// prependPath returns env with dirs at the front of its PATH, each dropped
+// from where it stood later in the list. Windows spells the variable Path as
+// often as PATH and treats the two as one, so the name is matched without
+// regard to case and kept as it was. With no PATH in env, one is added.
+func prependPath(env []string, dirs []string) []string {
+	if len(dirs) == 0 {
+		return env
+	}
+	out := make([]string, 0, len(env)+1)
+	found := false
+	for _, kv := range env {
+		eq := strings.Index(kv, "=")
+		// Windows keeps per-drive directories as "=C:=C:\..."; a name never
+		// starts at the '=' of one of those.
+		if eq <= 0 || !strings.EqualFold(kv[:eq], "PATH") {
+			out = append(out, kv)
+			continue
+		}
+		found = true
+		entries := append([]string(nil), dirs...)
+		for _, e := range strings.Split(kv[eq+1:], ";") {
+			if e == "" || containsFold(dirs, strings.TrimRight(e, `\`)) {
+				continue
+			}
+			entries = append(entries, e)
+		}
+		out = append(out, kv[:eq+1]+strings.Join(entries, ";"))
+	}
+	if !found {
+		out = append(out, "PATH="+strings.Join(dirs, ";"))
+	}
+	return out
+}
+
+func containsFold(list []string, s string) bool {
+	for _, e := range list {
+		if strings.EqualFold(e, s) {
+			return true
+		}
+	}
+	return false
+}

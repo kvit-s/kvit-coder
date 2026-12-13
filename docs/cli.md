@@ -148,6 +148,37 @@ unfinished turn (`ended before the work was done: …`), as it does for a turn
 that ran out of iterations or was cancelled. `kvit-coder acp` gives it in the
 `session/prompt` answer's `_meta.kvit.ended` and `_meta.kvit.endedDetail`.
 
+### A refused request
+
+When the model's endpoint answers a request with an error status, the log
+(`-log`) gets a `request refused` line with the status, the endpoint's
+message, and what the request held without its content: each message in
+order, with its role, the size of its text, its tool calls and its pictures.
+
+```
+{"level":"warn","msg":"request refused","status":400,"message":"The request contains invalid parameters. ...","sent":"10 messages, 2 images (374KB), 13KB of text: [0] system 5KB; [1] user 264B; [2] assistant 0B 4 calls 294B; [3] tool 189B; [4] tool 186B; ...; [7] user 136B + image 1568x882 203KB; ..."}
+```
+
+A refused request (status 400) that has pictures in it is sent again without
+them. Each message that had a picture gets a line telling the model it was
+not sent and why, and standard error says so:
+
+```
+[warn] request with 2 pictures refused (API error 400); sending it again without them, and telling the model
+```
+
+The session file keeps the pictures, so a later turn sends them again. A
+refused request without pictures is retried as `server error, retrying`, then
+`trying different approach`, and the turn ends `failed` when those run out.
+
+The pictures a tool brings back, such as ReadImage's, go to the model as user
+messages after the last tool result of the reply that asked for them. A
+session written by kvit-coder 0.7.6 or earlier can have them straight after
+their own tool's result; such a session is sent in the order above, which is
+what opencode.ai's Responses endpoint requires: it refused a user message
+between the results of one reply with "The request contains invalid
+parameters" once two or more results followed it.
+
 ### Ending only on Finish
 
 The check above reads the wording of a reply, so a stop worded unlike any of

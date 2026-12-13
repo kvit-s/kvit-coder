@@ -551,6 +551,9 @@ func (t *ShellAdvancedTool) buildCommand(command, workDir string) *exec.Cmd {
 	if injected := t.cfg.Tools.Shell.InjectEnv; len(injected) > 0 {
 		cmd.Env = append(os.Environ(), injected...)
 	}
+	// On Windows, sh.exe needs its own programs put on PATH; elsewhere this
+	// leaves the environment alone.
+	cmd.Env = procutil.ShellEnv(shell, cmd.Env)
 
 	// Create a new process group so we can kill all child processes on timeout
 	// (Setpgid on unix, CREATE_NEW_PROCESS_GROUP on Windows).

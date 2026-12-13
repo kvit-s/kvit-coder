@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -284,10 +285,25 @@ func isPermanent500Error(respBody []byte) bool {
 // OpenAI chat completions by default, or the Responses API when the endpoint
 // only serves the model there.
 func (c *Client) Chat(ctx context.Context, req ChatRequest) (*ChatResponse, error) {
-	// A tool call left without a result by a turn that stopped would have
-	// every request refused; it is sent with a result saying so.
-	req.Messages = AnswerUnansweredCalls(req.Messages)
+	// Pictures a reply's tools brought back go after that reply's last tool
+	// result, where every endpoint accepts them. A tool call left without a
+	// result by a turn that stopped would have every request refused; it is
+	// sent with a result saying so.
+	req.Messages = AnswerUnansweredCalls(AttachmentsAfterResults(req.Messages))
 
+	resp, err := c.chat(ctx, req)
+	// A refused request is described, without its content, on the error, so
+	// whoever logs the refusal can say what was sent.
+	var status *StatusError
+	if err != nil && errors.As(err, &status) {
+		status.Sent = DescribeMessages(req.Messages)
+	}
+	return resp, err
+}
+
+// chat sends req, already in the order it goes on the wire, over the
+// client's backend.
+func (c *Client) chat(ctx context.Context, req ChatRequest) (*ChatResponse, error) {
 	switch c.backend {
 	case BackendResponses:
 		return c.chatViaResponses(ctx, req)
@@ -559,6 +575,10 @@ func retryAfter(header string, now time.Time) time.Duration {
 type StatusError struct {
 	Code int
 	Body []byte
+	// Sent describes the messages of the refused request, as
+	// DescribeMessages does: roles, sizes and pictures in order, no content.
+	// Chat fills it; it is empty on an error from any other request.
+	Sent string
 }
 
 func (e *StatusError) Error() string {

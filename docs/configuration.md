@@ -16,6 +16,12 @@ locations (`%ProgramFiles%\Git`, `%LocalAppData%\Programs\Git`). When none is fo
 naming Git for Windows. `cmd.exe` is never the agent's shell, so `del`/`rmdir`
 /`copy` builtins are out of scope by design.
 
+Started on its own, Git's `sh.exe` does not run Git Bash's profile and has
+only the Windows `PATH`, where a default install puts none of `ls`, `cat` or
+`head`. Shell and Shell.start therefore put the install's `mingw64\bin` and
+`usr\bin` (and the folder `sh.exe` is in) at the front of the command's `PATH`,
+in the order Git Bash uses.
+
 The environment prompt block already prints `Platform: windows/amd64`; on
 Windows it also prints the resolved `Shell path: ... (POSIX sh via Git for
 Windows)` so transcripts say what ran. Benchmarks stay WSL/unix-only.

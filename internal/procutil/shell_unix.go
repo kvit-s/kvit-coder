@@ -13,3 +13,9 @@ func ResolveShell() (string, error) {
 func ShellNameForPrompt() string {
 	return ""
 }
+
+// ShellEnv is the environment to start shell with. On unix that is env as it
+// is: sh finds its programs on the PATH it inherits.
+func ShellEnv(shell string, env []string) []string {
+	return env
+}

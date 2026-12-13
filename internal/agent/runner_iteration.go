@@ -189,6 +189,8 @@ func (r *Runner) handlePostIteration(
 		// back rather than pretend they never happened.
 		r.discard(state, rollbackPoint)
 		state.messages = state.messages[:rollbackPoint]
+		// Pictures from the calls taken back go with them.
+		state.heldImages = nil
 
 		if toolResult.userMessageToInject != "" {
 			// Only inject if last message is not already a user message
@@ -220,6 +222,7 @@ func (r *Runner) handlePostIteration(
 				Content:    "Error: Cancelled by user",
 			})
 		}
+		r.releaseHeldImages(state)
 
 		state.agentStats.TotalAgentTime = time.Since(state.requestStartTime)
 		state.agentStats.TotalLLMTime = state.totalLLMTime
@@ -227,6 +230,10 @@ func (r *Runner) handlePostIteration(
 
 		return true // break loop
 	}
+
+	// Every call of the reply has its result now, so its pictures go after
+	// them.
+	r.releaseHeldImages(state)
 
 	return false // continue loop
 }
