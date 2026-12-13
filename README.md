@@ -57,6 +57,14 @@ script also puts on the PATH:
 irm https://raw.githubusercontent.com/kvit-s/kvit-coder/main/install.ps1 | iex
 ```
 
+**Updating.** `kvit-coder update` (or `kc update`) installs the newest release
+over the programs, however they were installed, after checking the download
+against the release's `checksums.txt`; `kvit-coder update v0.7.6` installs a
+named one, and `kvit-coder update --check` only says whether a newer release
+exists. It asks nothing, so another program can run it, and programs already
+running keep working. In `kvit-coder-ui`, `:update` does the same. See
+[`docs/cli.md`](docs/cli.md#kvit-coder-update).
+
 **Platforms.** Linux is where this is developed and used daily, including under
 Windows Subsystem for Linux (WSL). The macOS builds compile and are published,
 but never tested. Native Windows (10/11, amd64 and arm64) builds, runs, and passes tests;

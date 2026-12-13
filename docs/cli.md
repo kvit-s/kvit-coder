@@ -332,6 +332,59 @@ and writes its output into its tool result.
   With the key the system prompt and the `Question` tool's description say
   that such a question is not asking permission; without it nothing changes.
 
+### kvit-coder update
+
+`kvit-coder update` (or `kc update`) installs the newest release over the
+kvit-coder it is run as, and over the kvit-coder-ui beside it, when that
+release is newer than the running build. It does what kvit-coder-ui's
+`:update --apply` does, without the front end, so another program can run it.
+
+- `kvit-coder update` reads the newest release through GitHub's
+  `/releases/latest` redirect. When it is newer, it downloads the release's
+  archive for this platform, checks it against the release's `checksums.txt`,
+  and replaces kvit-coder and kvit-coder-ui with the programs in it, and the
+  short names kc and kcu with them. A symlink, such as the ones
+  `scripts/install.sh` makes, is followed to the file behind it. An install
+  with no kvit-coder-ui beside the agent gets the agent alone.
+- `kvit-coder update <tag>` installs that release instead, newer or older
+  (`v0.7.7` or `0.7.7`).
+- `kvit-coder update --check` says whether a newer release exists and installs
+  nothing. With `--json` it prints
+  `{"current":"0.7.6","latest":"v0.7.7","available":true}`.
+
+It asks nothing and reads nothing from standard input, so it can be run with
+standard input closed. A kvit-coder program that is already running, such as a
+`kvit-coder acp`, keeps running the build it started with, and its next start
+runs the new one. On unix each file is replaced by renaming a complete copy
+over it. On Windows a running `.exe` cannot be overwritten, so each file is
+renamed to `.old` and the new one takes its name; every start of either
+program removes the `.old` files that no process runs from any more.
+
+A caller reads the exit status and the last line:
+
+| Outcome | Exit status | Last line |
+|---|---|---|
+| Installed now | 0 | standard output: `Updated from v0.7.6 to v0.7.7.`, or `Installed v0.7.5 in place of the newer v0.7.7.` for an older tag |
+| Already the newest | 0 | standard output: `Already up to date: v0.7.7 is the newest release.` |
+| The build is newer than the newest release | 0 | standard output: `This build (v0.7.7-4-gabc1234) is ahead of the newest release, v0.7.7; nothing was installed.` |
+| Not installed | 1 | standard error: one sentence saying why |
+| A mistyped command | 2 | the usage, on standard error |
+
+It exits 1 when GitHub cannot be reached; when the archive does not match
+`checksums.txt`; when the release has no archive for this platform; when a
+folder the programs are in cannot be written, which it finds out before
+downloading anything; when the download does not finish within 4 minutes 30
+seconds; and for a build with no version of its own (`dev`, from a plain
+`go build`), which cannot tell whether a release is newer and asks for
+`kvit-coder update <tag>`. On Windows it also exits 1 when the new files were
+verified but could not take the running files' names: they stay beside them
+as `.new`, the lines before the last give the `move /Y` commands that finish
+the job, and running `kvit-coder update` again installs them.
+
+The [`updates`](configuration.md#updates) keys and `KVIT_NO_UPDATE_CHECK`
+govern kvit-coder-ui's automatic check only. `kvit-coder update` is run on
+purpose and does not read them.
+
 ## kvit-coder-ui
 
 | Flag | Description | Default |
@@ -426,6 +479,7 @@ the agent it spawns, and the newest known release). `:update` installs the
 latest release after asking, `:update --check` only reports it, and
 `:update <tag> --apply` installs a specific release without asking. See
 [`updates`](configuration.md#updates) for the check interval and opt-outs.
+Outside the front end, [`kvit-coder update`](#kvit-coder-update) does the same.
 
 #### Window title
 

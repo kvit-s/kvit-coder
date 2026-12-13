@@ -512,3 +512,54 @@ func TestInstallWindowsWithoutShortNames(t *testing.T) {
 		}
 	}
 }
+
+// TestInstallWindowsBackupStillRunning: a process still runs from the .old a
+// previous update left (a long-lived `kvit-coder acp`), and Windows will not
+// delete or replace that file. The swap then sets the current file aside
+// under a name of its own, and CleanupBackups removes it later. A non-empty
+// folder stands in for the running file: neither OS lets os.Remove delete it.
+func TestInstallWindowsBackupStillRunning(t *testing.T) {
+	binDir := t.TempDir()
+	coderDest := filepath.Join(binDir, "kvit-coder.exe")
+	uiDest := filepath.Join(binDir, "kvit-coder-ui.exe")
+	for _, d := range []string{coderDest, uiDest} {
+		if err := os.WriteFile(d, []byte("old"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held := coderDest + ".old"
+	if err := os.Mkdir(held, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(held, "in-use"), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(t.TempDir(), "new")
+	if err := os.WriteFile(src, []byte("new"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := installWindows([][2]string{{src, coderDest}, {src, uiDest}}); err != nil {
+		t.Fatalf("installWindows: %v", err)
+	}
+	if data, _ := os.ReadFile(coderDest); string(data) != "new" {
+		t.Fatalf("kvit-coder.exe = %q, want new", data)
+	}
+	backups, _ := filepath.Glob(coderDest + ".old-*")
+	if len(backups) != 1 {
+		t.Fatalf("backups set aside: %v", backups)
+	}
+	if data, _ := os.ReadFile(backups[0]); string(data) != "old" {
+		t.Errorf("%s = %q, want old", backups[0], data)
+	}
+
+	CleanupBackups(binDir)
+	if left, _ := filepath.Glob(coderDest + ".old-*"); len(left) != 0 {
+		t.Errorf("cleanup left %v", left)
+	}
+	if _, err := os.Stat(uiDest + ".old"); !os.IsNotExist(err) {
+		t.Errorf("cleanup left kvit-coder-ui.exe.old (%v)", err)
+	}
+	if _, err := os.Stat(held); err != nil {
+		t.Errorf("cleanup removed what it could not know was a backup: %v", err)
+	}
+}

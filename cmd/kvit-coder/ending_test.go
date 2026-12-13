@@ -13,6 +13,7 @@ import (
 
 	"github.com/kvit-s/kvit-coder/internal/agent"
 	"github.com/kvit-s/kvit-coder/internal/config"
+	"github.com/kvit-s/kvit-coder/internal/update"
 )
 
 // These tests run the headless command itself, `kvit-coder -p`, against the
@@ -22,6 +23,15 @@ import (
 
 func TestMain(m *testing.M) {
 	if os.Getenv("KVIT_CODER_RUN_MAIN") == "1" {
+		// Tests of `kvit-coder update` point it at a stand-in for GitHub's
+		// release pages, and give the build the version a test binary lacks.
+		// These variables mean nothing to a real build.
+		if base := os.Getenv("KVIT_CODER_TEST_RELEASES"); base != "" {
+			update.UseReleaseServer(base)
+		}
+		if v := os.Getenv("KVIT_CODER_TEST_VERSION"); v != "" {
+			version = v
+		}
 		// The arguments after "--" are the command's own.
 		for i, a := range os.Args {
 			if a == "--" {

@@ -295,38 +295,17 @@ func (u *UI) printCheckResult(res update.Result) {
 // failure aborts before anything is touched; the running UI keeps serving
 // from memory either way and picks the new build up on restart.
 func (u *UI) installUpdate(tag string) {
-	tmp, err := os.MkdirTemp("", "kvit-update-*")
+	uiDest, coderDest, err := update.Destinations("", u.agentPath)
 	if err != nil {
 		fmt.Printf("Cannot update: %v\n\n", err)
 		return
 	}
-	defer os.RemoveAll(tmp)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
 	fmt.Printf("Downloading %s for %s/%s...\n", tag, runtime.GOOS, runtime.GOARCH)
-	archive, err := update.FetchRelease(ctx, tag, tmp)
-	if err != nil {
-		fmt.Printf("Update failed: %v\n\n", err)
-		return
-	}
-	extractDir, err := os.MkdirTemp(tmp, "extract-*")
-	if err != nil {
-		fmt.Printf("Update failed: %v\n\n", err)
-		return
-	}
-	coderSrc, uiSrc, err := update.ExtractBinaries(archive, extractDir)
-	if err != nil {
-		fmt.Printf("Update failed: %v\n\n", err)
-		return
-	}
-	uiDest, coderDest, err := update.Destinations("", u.agentPath)
-	if err != nil {
-		fmt.Printf("Update failed: %v\n\n", err)
-		return
-	}
-	if err := update.Install(coderSrc, uiSrc, coderDest, uiDest); err != nil {
+	if err := update.InstallRelease(ctx, tag, coderDest, uiDest); err != nil {
 		if pending, ok := err.(*update.Pending); ok {
 			u.printPending(pending)
 			return

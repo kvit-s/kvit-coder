@@ -49,8 +49,9 @@ from `scripts/windows-installer.iss` with Inno Setup (a Windows program; the
 script runs under Git Bash or in WSL). It installs per user into
 `%LOCALAPPDATA%\Programs\kvit-coder`, adds that folder to the user PATH, and
 makes `kc.exe` and `kcu.exe` as hard links beside the two programs. Hard links
-are not followed by `update.Resolve`, so `:update` replaces both names of each
-program (`internal/update`, `windowsShortNames`). `scripts/test-installer.ps1`
+are not followed by `update.Resolve`, so `:update` and `kvit-coder update`
+replace both names of each program (`internal/update`, `windowsShortNames`).
+`scripts/test-installer.ps1`
 installs, checks and uninstalls it; CI runs it on every push.
 
 The icon is `packaging/icons/kvit-coder.svg`. Kvit Works finds it by name and

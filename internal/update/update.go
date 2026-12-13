@@ -1,6 +1,8 @@
 // Package update checks the GitHub releases for a newer build and installs
-// it. It is used only by kvit-coder-ui: the headless agent never checks, and
-// the model is never offered it as a tool.
+// it. kvit-coder-ui uses it for its automatic check and :update; the headless
+// agent uses it only for `kvit-coder update` (RunCommand), which a person or
+// another program runs on purpose. The headless agent never checks on its own,
+// and the model is never offered it as a tool.
 //
 // Releases are built by GoReleaser on v* tags with predictable asset names
 // (kvit-coder_<number>_<os>_<arch>.tar.gz, zip on Windows) plus a
@@ -11,8 +13,8 @@
 // On unix the new binaries are renamed over the old ones atomically. A
 // running Windows .exe cannot be overwritten, but it can be renamed, so there
 // the current file is renamed aside to .old and the staged .new takes its
-// name; the .old is removed on the next start. No launcher shim or versioned
-// directories are needed on either platform.
+// name; the .old is removed on the next start of either program. No launcher
+// shim or versioned directories are needed on either platform.
 //
 // The short names kc and kcu are symlinks on unix, which Resolve follows to
 // the binaries. On Windows they are kc.exe and kcu.exe, hard links or copies
@@ -28,8 +30,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -58,6 +62,17 @@ const stateFileName = "update-check.json"
 var latestPageURL = "https://github.com/" + Repo + "/releases/latest"
 
 var downloadBaseURL = "https://github.com/" + Repo + "/releases/download"
+
+// UseReleaseServer points the release lookups at base, a server laid out as
+// https://github.com/<repo> is: base/releases/latest redirects to
+// base/releases/tag/<tag>, and base/releases/download/<tag>/ serves the
+// files. Only tests call it; the headless agent's test binary calls it from
+// its TestMain, which is how its tests run `kvit-coder update` end to end.
+func UseReleaseServer(base string) {
+	base = strings.TrimRight(base, "/")
+	latestPageURL = base + "/releases/latest"
+	downloadBaseURL = base + "/releases/download"
+}
 
 // State is the on-disk record of the last check, kept so the UI checks at
 // most once per interval.
@@ -341,6 +356,27 @@ func ChecksumsURL(tag string) string {
 	return downloadBaseURL + "/" + tag + "/checksums.txt"
 }
 
+// StatusError is a release file the server answered with something other
+// than 200, such as 404 for a tag that has no release or no archive for this
+// platform.
+type StatusError struct {
+	URL    string
+	Status string
+	Code   int
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("download %s: status %s", e.URL, e.Status)
+}
+
+// VerifyError is a downloaded archive that checksums.txt does not vouch for:
+// its sum differs, or the file is not listed. Nothing is installed after one.
+type VerifyError struct {
+	Msg string
+}
+
+func (e *VerifyError) Error() string { return e.Msg }
+
 func downloadFile(ctx context.Context, url, dest string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -355,7 +391,7 @@ func downloadFile(ctx context.Context, url, dest string) error {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-		return fmt.Errorf("download %s: status %s", url, resp.Status)
+		return &StatusError{URL: url, Status: resp.Status, Code: resp.StatusCode}
 	}
 	out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
 	if err != nil {
@@ -391,6 +427,32 @@ func FetchRelease(ctx context.Context, tag, dir string) (string, error) {
 	return archivePath, nil
 }
 
+// InstallRelease downloads a release into a temporary folder, verifies it
+// against the release's checksums.txt, and installs its two programs over
+// coderDest and uiDest (an empty uiDest installs the agent alone). Nothing is
+// replaced unless the archive verified. The error is a *VerifyError, a
+// *StatusError, a *Pending, or whatever the download or the file system said.
+func InstallRelease(ctx context.Context, tag, coderDest, uiDest string) error {
+	tmp, err := os.MkdirTemp("", "kvit-update-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	archive, err := FetchRelease(ctx, tag, tmp)
+	if err != nil {
+		return err
+	}
+	extractDir, err := os.MkdirTemp(tmp, "extract-*")
+	if err != nil {
+		return err
+	}
+	coderSrc, uiSrc, err := ExtractBinaries(archive, extractDir)
+	if err != nil {
+		return err
+	}
+	return Install(coderSrc, uiSrc, coderDest, uiDest)
+}
+
 // VerifyArchive checks the archive against its checksums.txt entry. The sums
 // file lists every platform's archive, so only the downloaded file's line is
 // compared.
@@ -413,7 +475,7 @@ func VerifyArchive(archivePath, sumsPath string) error {
 		}
 	}
 	if want == "" {
-		return fmt.Errorf("checksums.txt has no entry for %s; not installing", base)
+		return &VerifyError{Msg: fmt.Sprintf("checksums.txt has no entry for %s; not installing", base)}
 	}
 	f, err := os.Open(archivePath)
 	if err != nil {
@@ -425,7 +487,7 @@ func VerifyArchive(archivePath, sumsPath string) error {
 		return err
 	}
 	if got := hex.EncodeToString(sum.Sum(nil)); !strings.EqualFold(got, want) {
-		return fmt.Errorf("checksum mismatch for %s; not installing", base)
+		return &VerifyError{Msg: fmt.Sprintf("checksum mismatch for %s; not installing", base)}
 	}
 	return nil
 }
@@ -610,6 +672,23 @@ func Destinations(uiExe, agentPath string) (uiDest, coderDest string, err error)
 	return uiDest, coderDest, nil
 }
 
+// SiblingUI returns kvit-coder-ui in the folder of the agent at coderPath,
+// under its own name or its short name kcu, or "" when neither is there.
+func SiblingUI(coderPath string) string {
+	names := []string{"kvit-coder-ui", "kcu"}
+	if runtime.GOOS == "windows" {
+		names = []string{"kvit-coder-ui.exe", "kcu.exe"}
+	}
+	dir := filepath.Dir(coderPath)
+	for _, name := range names {
+		p := Resolve(filepath.Join(dir, name))
+		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+			return p
+		}
+	}
+	return ""
+}
+
 // Pending names updates that were staged (.new) but could not be swapped into
 // place, as new-file/destination pairs.
 type Pending struct {
@@ -627,8 +706,14 @@ func (p *Pending) Error() string {
 // files move to .old and the staged .new files take their names; the .old
 // files are removed on the next start. When the swap cannot happen the staged
 // .new files are left and a *Pending explains the manual move.
+//
+// An empty uiDest installs the agent alone, for an install that has no
+// kvit-coder-ui beside it.
 func Install(coderSrc, uiSrc, coderDest, uiDest string) error {
-	pairs := [][2]string{{coderSrc, coderDest}, {uiSrc, uiDest}}
+	pairs := [][2]string{{coderSrc, coderDest}}
+	if uiDest != "" {
+		pairs = append(pairs, [2]string{uiSrc, uiDest})
+	}
 	if runtime.GOOS == "windows" {
 		return installWindows(pairs)
 	}
@@ -756,9 +841,17 @@ func installWindows(pairs [][2]string) error {
 // swapWindows renames the running file aside and moves the staged .new into
 // its place. The process keeps running from the renamed .old handle; the next
 // start loads the new file.
+//
+// A process can still be running from the previous update's .old file: a
+// long-lived `kvit-coder acp` started before that update, for one. Windows
+// lets nobody delete or replace a running program's file, so the backup then
+// takes a name of its own, dest.old-<nanoseconds>, which CleanupBackups
+// removes once nothing runs from it.
 func swapWindows(dest string) error {
 	oldFile, newFile := dest+".old", dest+".new"
-	_ = os.Remove(oldFile)
+	if err := os.Remove(oldFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		oldFile = fmt.Sprintf("%s.old-%d", dest, time.Now().UnixNano())
+	}
 	if err := os.Rename(dest, oldFile); err != nil {
 		return err
 	}
@@ -773,12 +866,32 @@ func swapWindows(dest string) error {
 // .old backups and staged .new files are made from.
 var replacedNames = []string{"kvit-coder", "kvit-coder-ui", "kvit-coder.exe", "kvit-coder-ui.exe", "kc.exe", "kcu.exe"}
 
+// isBackupName reports whether a file name is a backup a Windows swap left:
+// one of replacedNames followed by .old, or by .old- and the suffix
+// swapWindows adds when the plain .old is still running.
+func isBackupName(name string) bool {
+	lower := strings.ToLower(name)
+	for _, base := range replacedNames {
+		if lower == base+".old" || strings.HasPrefix(lower, base+".old-") {
+			return true
+		}
+	}
+	return false
+}
+
 // CleanupBackups removes leftover .old files from a previous Windows swap.
-// Best effort: errors are ignored.
+// Best effort: errors are ignored, and a backup a process still runs from
+// stays until a later start.
 func CleanupBackups(dirs ...string) {
 	for _, dir := range dirs {
-		for _, base := range replacedNames {
-			_ = os.Remove(filepath.Join(dir, base+".old"))
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() && isBackupName(e.Name()) {
+				_ = os.Remove(filepath.Join(dir, e.Name()))
+			}
 		}
 	}
 }
@@ -797,7 +910,10 @@ func PendingStaged(dirs ...string) []string {
 	return out
 }
 
-// CleanupForPaths removes leftover backups beside the UI and agent binaries.
+// CleanupForPaths removes leftover backups beside the given programs and
+// beside this process's own file. Both programs call it as they start on
+// Windows, so a machine updated only by `kvit-coder update` does not collect
+// .old files.
 func CleanupForPaths(paths ...string) {
 	seen := map[string]bool{}
 	if exe, err := os.Executable(); err == nil {

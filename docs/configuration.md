@@ -388,14 +388,15 @@ ui:
 
 ## `updates`
 
-Release checks and self-install, `kvit-coder-ui` only. The front end asks
-GitHub for the latest release at most once per interval (through the
-`/releases/latest` redirect, no token), prints one line when a newer release
-exists, and `:update` downloads that release's archive for the running
-platform, verifies it against the release's `checksums.txt`, and replaces
-both binaries beside it. The headless agent never checks, and the model is
-never offered it as a tool. Development builds (`dev`, `-dirty`) never
-auto-check; `:update --check` still works on demand.
+Release checks and self-install. The front end asks GitHub for the latest
+release at most once per interval (through the `/releases/latest` redirect, no
+token), prints one line when a newer release exists, and `:update` downloads
+that release's archive for the running platform, verifies it against the
+release's `checksums.txt`, and replaces both binaries beside it. The headless
+agent never checks on its own; [`kvit-coder update`](cli.md#kvit-coder-update)
+installs a release the same way when it is run, and does not read these keys.
+The model is never offered either as a tool. Development builds (`dev`,
+`-dirty`) never auto-check; `:update --check` still works on demand.
 
 | Key | Description |
 |-----|-------------|
@@ -408,7 +409,11 @@ without a config edit. The last check is recorded in
 
 On Windows a running `.exe` cannot be overwritten, so the current files are
 renamed aside to `.old` and the staged `.new` files take their names; the
-`.old` files are removed on the next start. The short names `kc.exe` and
+`.old` files are removed on the next start of either program. A program can
+still be running from the `.old` file of an earlier update, as a long-lived
+`kvit-coder acp` does, and Windows lets nobody delete or replace it; the
+update then renames the current file to `.old-<number>` instead, which a later
+start removes once nothing runs from it. The short names `kc.exe` and
 `kcu.exe`, which the Windows installer and both `install.ps1` scripts put
 beside the programs, are replaced along with them. When even that fails, the
 verified `.new` files stay staged and `:update` prints the `move /Y` commands
