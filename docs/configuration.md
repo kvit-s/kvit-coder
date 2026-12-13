@@ -410,10 +410,12 @@ without a config edit. The last check is recorded in
 On Windows a running `.exe` cannot be overwritten, so the current files are
 renamed aside to `.old` and the staged `.new` files take their names; the
 `.old` files are removed on the next start of either program. A program can
-still be running from the `.old` file of an earlier update, as a long-lived
-`kvit-coder acp` does, and Windows lets nobody delete or replace it; the
-update then renames the current file to `.old-<number>` instead, which a later
-start removes once nothing runs from it. The short names `kc.exe` and
+still be running from the `.old` file of an earlier update, and Windows lets
+nobody delete or replace it. That happens after `:update`, because the old
+window waits, idle, for the one it restarted into, and with a long-lived
+`kvit-coder acp` started before the previous update. The update then moves the
+current file aside as `.old1` (then `.old2`, and so on) instead, and a later
+start removes those once nothing runs from them. The short names `kc.exe` and
 `kcu.exe`, which the Windows installer and both `install.ps1` scripts put
 beside the programs, are replaced along with them. When even that fails, the
 verified `.new` files stay staged and `:update` prints the `move /Y` commands

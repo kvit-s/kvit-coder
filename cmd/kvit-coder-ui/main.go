@@ -245,6 +245,14 @@ func main() {
 	if err := ui.Run(); err != nil {
 		log.Fatalf("UI error: %v", err)
 	}
+	// :update ends Run once it has installed a new build; start that build
+	// on this terminal and session in place of this one.
+	if path, args, ok := ui.Restart(); ok {
+		if err := update.Relaunch(path, args); err != nil {
+			fmt.Fprintf(os.Stderr, "Could not start %s: %v\nStart kvit-coder-ui again to run the new version.\n", path, err)
+			os.Exit(1)
+		}
+	}
 }
 
 // statePath is ~/.kvit-coder/kcu-state.json, or "" without a home directory.

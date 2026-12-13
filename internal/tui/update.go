@@ -62,10 +62,22 @@ func (u *UI) cachedUpdateNotice() string {
 	if !update.NewerThan(u.bannerVersion(), st.LatestTag) {
 		return ""
 	}
-	return updateNoticeLine(u.bannerVersion(), st.LatestTag)
+	return u.updateNotice(u.bannerVersion(), st.LatestTag)
 }
 
-func updateNoticeLine(current, latest string) string {
+// updateNotice is the line that says a newer release exists. It looks at the
+// installed files first: another window's :update may have put the release
+// there while this one kept running the old build, and then :update only
+// restarts this window.
+func (u *UI) updateNotice(current, latest string) string {
+	return updateNoticeLine(current, latest, u.installedIs(latest))
+}
+
+func updateNoticeLine(current, latest string, installed bool) string {
+	if installed {
+		return fmt.Sprintf("%s is installed, but this window still runs %s — :update restarts it on %s",
+			latest, current, latest)
+	}
 	return fmt.Sprintf("Update available: %s → %s — :update to install (%s)",
 		current, latest, update.ReleaseURL(latest))
 }
@@ -107,10 +119,26 @@ func (u *UI) pollUpdateCheck() {
 	case res := <-u.updateCh:
 		u.updateCh = nil
 		if res.Available {
-			fmt.Println(updateNoticeLine(res.Current, res.Latest))
+			fmt.Println(u.updateNotice(res.Current, res.Latest))
 			fmt.Println()
 			u.updateNoted = true
 		}
+	default:
+	}
+}
+
+// takeFinishedCheck takes the startup check's result when it has already
+// arrived, without printing it. The check writes what it found to the state
+// file before handing the result over, so :version, which reads that file,
+// has just said the same thing. A check still running is left alone: its
+// line, printed later, is news.
+func (u *UI) takeFinishedCheck() {
+	if u.updateCh == nil {
+		return
+	}
+	select {
+	case <-u.updateCh:
+		u.updateCh = nil
 	default:
 	}
 }
@@ -163,7 +191,10 @@ func (u *UI) showVersion() {
 			fmt.Printf("agent: %s\n", agent)
 		}
 	}
+	u.takeFinishedCheck()
 	switch st := update.LoadState(); {
+	case st != nil && st.LatestTag != "" && update.NewerThan(u.bannerVersion(), st.LatestTag) && u.installedIs(st.LatestTag):
+		fmt.Printf("latest release: %s — installed; :update restarts this window on it\n", st.LatestTag)
 	case st != nil && st.LatestTag != "" && update.NewerThan(u.bannerVersion(), st.LatestTag):
 		fmt.Printf("latest release: %s — update available, :update to install\n", st.LatestTag)
 	case st != nil && st.LatestTag != "" && update.Compare(u.bannerVersion(), st.LatestTag) > 0:
@@ -194,7 +225,12 @@ func (u *UI) agentVersion() (string, string) {
 }
 
 // handleUpdate runs :update [--check] [<tag>] [--apply].
-func (u *UI) handleUpdate(args []string) {
+//
+// Typing :update is the request, so the latest release installs without a
+// question. Only a downgrade (an older <tag>) asks first, and --apply skips
+// that question too. Once the new build is on disk it returns true, which
+// ends Run so that main can start that build on this session (see Restart).
+func (u *UI) handleUpdate(args []string) bool {
 	var checkOnly, apply bool
 	var tag string
 	for _, a := range args {
@@ -205,15 +241,15 @@ func (u *UI) handleUpdate(args []string) {
 			apply = true
 		case a == "--help" || a == "-h":
 			fmt.Println("Usage: :update [--check] [<tag>] [--apply]")
-			fmt.Println("  no args    check, confirm, and install the latest release")
+			fmt.Println("  no args    install the latest release")
 			fmt.Println("  --check    only report the latest release")
 			fmt.Println("  <tag>      install a specific release (e.g. :update v0.5.0)")
-			fmt.Println("  --apply    install without asking")
+			fmt.Println("  --apply    install an older release without asking")
 			fmt.Println()
-			return
+			return false
 		case strings.HasPrefix(a, "-"):
 			fmt.Printf("Unknown flag: %s (see :update --help)\n\n", a)
-			return
+			return false
 		default:
 			if tag == "" {
 				tag = update.NormalizeTag(a)
@@ -221,15 +257,20 @@ func (u *UI) handleUpdate(args []string) {
 		}
 	}
 
+	// :update says itself what it found or did. A background check still
+	// in flight would otherwise print "Update available" after it, about
+	// the version this window was started on.
+	u.dropBackgroundCheck()
+
 	if tag == "" {
 		res, err := u.forceCheck()
 		if err != nil {
 			fmt.Printf("Could not check for updates: %v\n\n", err)
-			return
+			return false
 		}
 		if checkOnly {
 			u.printCheckResult(res)
-			return
+			return false
 		}
 		if !res.Available {
 			if update.Compare(res.Current, res.Latest) > 0 {
@@ -237,7 +278,7 @@ func (u *UI) handleUpdate(args []string) {
 			} else {
 				fmt.Printf("Already up to date: %s is the latest release.\n\n", res.Latest)
 			}
-			return
+			return false
 		}
 		tag = res.Latest
 	} else if checkOnly {
@@ -245,28 +286,178 @@ func (u *UI) handleUpdate(args []string) {
 	}
 
 	current := u.bannerVersion()
-	if tag == current {
-		fmt.Printf("Already on %s.\n\n", current)
-		return
-	}
-
 	uiDest, coderDest, err := update.Destinations("", u.agentPath)
 	if err != nil {
 		fmt.Printf("Cannot update: %v\n\n", err)
-		return
+		return false
 	}
-	fmt.Printf("Will install %s for %s/%s:\n", tag, runtime.GOOS, runtime.GOARCH)
+	// The files on disk can be newer than this window: an earlier :update
+	// here, or one in another window, replaced them while this process kept
+	// running the old build from memory.
+	onDisk := installedRelease(uiDest, coderDest)
+	switch installedState(tag, current, onDisk) {
+	case runningTag:
+		fmt.Printf("Already on %s.\n\n", tag)
+		return false
+	case installedTag:
+		fmt.Printf("%s is already installed; this window is still running %s.\n", tag, current)
+		return u.restartInto(uiDest, tag)
+	}
+
+	fmt.Printf("Installing %s for %s/%s:\n", tag, runtime.GOOS, runtime.GOARCH)
 	fmt.Printf("  %s\n  %s\n", coderDest, uiDest)
 	fmt.Printf("Release notes: %s\n", update.ReleaseURL(tag))
-	if !update.IsDevVersion(current) && update.Compare(current, tag) > 0 {
-		fmt.Printf("Note: %s is older than the running %s (a downgrade).\n", tag, current)
+	if older := installedOrRunning(current, onDisk); !update.IsDevVersion(older) && update.Compare(older, tag) > 0 {
+		fmt.Printf("%s is older than the installed %s (a downgrade).\n", tag, older)
+		if !apply && !confirmStdin(fmt.Sprintf("Install %s?", tag)) {
+			fmt.Println("Cancelled; nothing was changed.")
+			fmt.Println()
+			return false
+		}
 	}
-	if !apply && !confirmStdin(fmt.Sprintf("Install %s?", tag)) {
-		fmt.Println("Cancelled; nothing was changed.")
-		fmt.Println()
-		return
+	if !u.installUpdate(tag) {
+		return false
 	}
-	u.installUpdate(tag)
+	return u.restartInto(uiDest, tag)
+}
+
+// restartInto arranges for main to start the UI at uiDest on this session
+// once Run returns, and reports whether it did. Images staged for the next
+// turn exist only in this process, so with any staged it says how to restart
+// by hand instead of dropping them.
+func (u *UI) restartInto(uiDest, tag string) bool {
+	if n := len(u.pendingImages); n > 0 {
+		fmt.Printf("Quit (:quit) and start the UI again to run %s. It was not restarted now because\n", tag)
+		fmt.Printf("%d staged image(s) would be lost. The next turn already uses the new agent.\n\n", n)
+		return false
+	}
+	fmt.Printf("Starting %s in this session...\n", tag)
+	u.restartPath = uiDest
+	u.restartArgs = u.relaunchArgs()
+	return true
+}
+
+// Restart is the program and arguments that start the newly installed UI on
+// this session, model and effort, set when :update ended Run. ok is false
+// after an ordinary quit.
+func (u *UI) Restart() (path string, args []string, ok bool) {
+	return u.restartPath, u.restartArgs, u.restartPath != ""
+}
+
+// relaunchArgs is the command line for the new build: the same config,
+// agent, session, model, effort and flags this window has now. The model
+// goes by its row number in the catalog this window loaded, which the new
+// process loads from the same files.
+func (u *UI) relaunchArgs() []string {
+	var args []string
+	if u.configPath != "" {
+		args = append(args, "-config", u.configPath)
+	}
+	if u.agentPath != "" {
+		args = append(args, "-agent-path", u.agentPath)
+	}
+	if u.currentSession != "" {
+		args = append(args, "-s", u.currentSession)
+	}
+	if len(u.models) > 0 {
+		args = append(args, "-m", fmt.Sprintf("m%d", u.currentModel+1))
+		if u.currentEffort != "" {
+			args = append(args, "-e", u.currentEffort)
+		}
+	}
+	if u.yolo {
+		args = append(args, "-yolo")
+	}
+	if !u.structured {
+		args = append(args, "-structured=false")
+	}
+	return args
+}
+
+// dropBackgroundCheck discards the startup check's result, whether it has
+// arrived or not, and keeps the "Update available" line from printing later
+// in this session.
+func (u *UI) dropBackgroundCheck() {
+	u.updateCh = nil
+	u.updateNoted = true
+}
+
+// installedIs reports whether the binaries on disk are already tag.
+func (u *UI) installedIs(tag string) bool {
+	uiDest, coderDest, err := update.Destinations("", u.agentPath)
+	if err != nil {
+		return false
+	}
+	onDisk := installedRelease(uiDest, coderDest)
+	return onDisk != "" && update.Compare(onDisk, tag) == 0
+}
+
+// installedRelease is the version both binaries on disk report through
+// --version, or "" when either cannot be run or the two differ, in which
+// case installing again is the repair.
+func installedRelease(uiDest, coderDest string) string {
+	ui := binaryVersion(uiDest)
+	coder := binaryVersion(coderDest)
+	if ui == "" || coder == "" || update.Compare(ui, coder) != 0 {
+		return ""
+	}
+	return ui
+}
+
+// binaryVersion runs path --version and returns the version word of its
+// first line ("kvit-coder-ui 0.7.7 (commit ...)" gives "0.7.7").
+func binaryVersion(path string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, path, "--version").Output()
+	if err != nil {
+		return ""
+	}
+	return versionWord(string(out))
+}
+
+func versionWord(out string) string {
+	line := strings.TrimSpace(strings.SplitN(out, "\n", 2)[0])
+	fields := strings.Fields(line)
+	if len(fields) < 2 || !strings.HasPrefix(fields[0], "kvit-coder") {
+		return ""
+	}
+	return fields[1]
+}
+
+// installState says whether a release still has to be installed.
+type installState int
+
+const (
+	// needsInstall: the files on disk are not the release, or cannot be read.
+	needsInstall installState = iota
+	// installedTag: the files on disk are the release, and this window still
+	// runs an older build from memory.
+	installedTag
+	// runningTag: this window runs the release, and the files on disk are it
+	// too or cannot be read.
+	runningTag
+)
+
+// installedState compares tag with this window's version (running) and the
+// installed one (onDisk, "" when unknown).
+func installedState(tag, running, onDisk string) installState {
+	switch {
+	case onDisk != "" && update.Compare(onDisk, tag) == 0 && update.Compare(running, tag) != 0:
+		return installedTag
+	case update.Compare(running, tag) == 0 && (onDisk == "" || update.Compare(onDisk, tag) == 0):
+		return runningTag
+	}
+	return needsInstall
+}
+
+// installedOrRunning is the version a downgrade is measured against: what
+// is on disk when known, otherwise what this window runs.
+func installedOrRunning(running, onDisk string) string {
+	if onDisk != "" {
+		return onDisk
+	}
+	return running
 }
 
 // forceCheck queries GitHub now, ignoring the interval cache (which it
@@ -284,21 +475,21 @@ func (u *UI) forceCheck() (update.Result, error) {
 
 func (u *UI) printCheckResult(res update.Result) {
 	if res.Available {
-		fmt.Println(updateNoticeLine(res.Current, res.Latest))
+		fmt.Println(u.updateNotice(res.Current, res.Latest))
 	} else {
 		fmt.Printf("Up to date: %s is the latest release.\n", res.Latest)
 	}
 	fmt.Println()
 }
 
-// installUpdate downloads, verifies and installs a release. The checksum
-// failure aborts before anything is touched; the running UI keeps serving
-// from memory either way and picks the new build up on restart.
-func (u *UI) installUpdate(tag string) {
+// installUpdate downloads, verifies and installs a release, and reports
+// whether both binaries are now in place. A checksum failure aborts before
+// anything is touched; the running UI keeps serving from memory either way.
+func (u *UI) installUpdate(tag string) bool {
 	uiDest, coderDest, err := update.Destinations("", u.agentPath)
 	if err != nil {
 		fmt.Printf("Cannot update: %v\n\n", err)
-		return
+		return false
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
@@ -308,18 +499,17 @@ func (u *UI) installUpdate(tag string) {
 	if err := update.InstallRelease(ctx, tag, coderDest, uiDest); err != nil {
 		if pending, ok := err.(*update.Pending); ok {
 			u.printPending(pending)
-			return
+			return false
 		}
 		fmt.Printf("Update failed: %v\n\n", err)
-		return
+		return false
 	}
 	update.NoteCheck(tag)
 	fmt.Printf("Updated to %s.\n", tag)
 	if runtime.GOOS == "windows" {
-		fmt.Println("Previous binaries are kept as .old and removed on the next start.")
+		fmt.Println("The previous binaries are kept as .old files; a later start removes them.")
 	}
-	fmt.Println("Quit (:quit) and start the UI again to run it; the next turn already uses the new agent.")
-	fmt.Println()
+	return true
 }
 
 // printPending explains the Windows fallback: the files are verified and

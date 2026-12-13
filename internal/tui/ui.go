@@ -76,6 +76,10 @@ type UI struct {
 	// notice to one line per session.
 	updateCh    chan update.Result
 	updateNoted bool
+	// restartPath and restartArgs start the build :update installed, once
+	// Run has returned; see Restart.
+	restartPath string
+	restartArgs []string
 	// pendingImages are image files staged by :image and :paste for the next
 	// turn. They are consumed (and cleared) when a prompt is sent.
 	pendingImages []string
@@ -720,7 +724,10 @@ func (u *UI) handleCommand(input string) bool {
 		u.showVersion()
 
 	case "update":
-		u.handleUpdate(parts[1:])
+		// True once a new build is installed: Run ends and main starts it.
+		if u.handleUpdate(parts[1:]) {
+			return true
+		}
 
 	default:
 		fmt.Printf("Unknown command: %s. Type :help for available commands.\n\n", parts[0])
@@ -958,7 +965,7 @@ func (u *UI) showHelp() {
 	fmt.Println("  :eN, :e <level>  Set reasoning effort for the current model")
 	fmt.Println("  :version         Show build versions and the latest release")
 	fmt.Println("  :update [--check | <tag>] [--apply]")
-	fmt.Println("                   Check for updates and install the latest release")
+	fmt.Println("                   Install the latest release and restart on it (--check only reports)")
 	fmt.Println()
 	u.showModels()
 	fmt.Println()

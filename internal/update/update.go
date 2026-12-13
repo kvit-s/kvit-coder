@@ -842,16 +842,15 @@ func installWindows(pairs [][2]string) error {
 // its place. The process keeps running from the renamed .old handle; the next
 // start loads the new file.
 //
-// A process can still be running from the previous update's .old file: a
-// long-lived `kvit-coder acp` started before that update, for one. Windows
-// lets nobody delete or replace a running program's file, so the backup then
-// takes a name of its own, dest.old-<nanoseconds>, which CleanupBackups
-// removes once nothing runs from it.
+// The .old an earlier update left can still be running, and Windows lets
+// nobody delete or replace a running program's file. After :update the UI
+// waits for the build it restarted into (Relaunch), so a second :update in
+// that window meets this; so does any update while a long-lived
+// `kvit-coder acp` started before the previous one still runs. The file is
+// then moved aside as .old1, .old2 and so on instead, which CleanupBackups
+// removes once nothing runs from them.
 func swapWindows(dest string) error {
-	oldFile, newFile := dest+".old", dest+".new"
-	if err := os.Remove(oldFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		oldFile = fmt.Sprintf("%s.old-%d", dest, time.Now().UnixNano())
-	}
+	oldFile, newFile := freeOldName(dest), dest+".new"
 	if err := os.Rename(dest, oldFile); err != nil {
 		return err
 	}
@@ -866,22 +865,52 @@ func swapWindows(dest string) error {
 // .old backups and staged .new files are made from.
 var replacedNames = []string{"kvit-coder", "kvit-coder-ui", "kvit-coder.exe", "kvit-coder-ui.exe", "kc.exe", "kcu.exe"}
 
+// freeOldName is the name dest is moved aside to: dest.old once nothing is
+// left there, else the first of dest.old1, dest.old2, ... that is free.
+// Removing a leftover that still runs fails, which is what moves on to the
+// next name.
+func freeOldName(dest string) string {
+	for n := 0; n < 100; n++ {
+		name := dest + ".old"
+		if n > 0 {
+			name += strconv.Itoa(n)
+		}
+		if err := os.Remove(name); err == nil || errors.Is(err, fs.ErrNotExist) {
+			return name
+		}
+	}
+	return dest + ".old" + strconv.FormatInt(time.Now().UnixNano(), 10)
+}
+
 // isBackupName reports whether a file name is a backup a Windows swap left:
-// one of replacedNames followed by .old, or by .old- and the suffix
-// swapWindows adds when the plain .old is still running.
+// one of replacedNames followed by .old, by .old and the number freeOldName
+// adds, or by .old- and a number. The last form is what builds of commit
+// 6c0f410 named a backup when the plain .old was still running; a machine
+// updated by one of them can still have such files. Letter case is ignored,
+// as Windows does.
 func isBackupName(name string) bool {
 	lower := strings.ToLower(name)
 	for _, base := range replacedNames {
-		if lower == base+".old" || strings.HasPrefix(lower, base+".old-") {
+		rest, ok := strings.CutPrefix(lower, base+".old")
+		if !ok {
+			continue
+		}
+		if dashed, ok := strings.CutPrefix(rest, "-"); ok {
+			if dashed == "" {
+				continue
+			}
+			rest = dashed
+		}
+		if strings.Trim(rest, "0123456789") == "" {
 			return true
 		}
 	}
 	return false
 }
 
-// CleanupBackups removes leftover .old files from a previous Windows swap.
-// Best effort: errors are ignored, and a backup a process still runs from
-// stays until a later start.
+// CleanupBackups removes leftover .old files from a previous Windows swap,
+// including the numbered ones freeOldName makes. Best effort: errors are
+// ignored, and a backup a process still runs from stays until a later start.
 func CleanupBackups(dirs ...string) {
 	for _, dir := range dirs {
 		entries, err := os.ReadDir(dir)

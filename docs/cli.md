@@ -476,8 +476,15 @@ file and starts on `default_model`.
 At most once a day the front end asks GitHub for the latest release and
 prints one line when a newer one exists (`:version` shows the current build,
 the agent it spawns, and the newest known release). `:update` installs the
-latest release after asking, `:update --check` only reports it, and
-`:update <tag> --apply` installs a specific release without asking. See
+latest release straight away and then starts it in the same window, on the
+same session, model and effort; `:update --check` only reports it, and
+`:update <tag>` installs a specific release; an older one is a downgrade and
+asks first unless `--apply` is given. When the release is already installed
+but the window still runs an older build (another window updated first),
+`:update` starts the installed one without downloading it again. With images
+staged for the next turn the window is not restarted, since they would be
+lost; quit and start it again once they are sent. On Windows the old window
+stays in memory, idle, until the new one ends. See
 [`updates`](configuration.md#updates) for the check interval and opt-outs.
 Outside the front end, [`kvit-coder update`](#kvit-coder-update) does the same.
 
