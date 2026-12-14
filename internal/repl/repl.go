@@ -32,7 +32,7 @@ import (
 // before the work was done, used to exit 0 like one that finished, which left
 // a wrapper or a CI job unable to tell them apart.
 func RunExec(ctx context.Context, runner *agent.Runner, writer *ui.Writer, cfg *config.Config, systemPrompt string, promptText string, quietMode bool, sess *session.Session, projectInstructions *ProjectInstructions, imagePaths []string) (agent.Ending, string) {
-	result, err := RunTurn(ctx, runner, writer, cfg, systemPrompt, promptText, quietMode, sess, projectInstructions, imagePaths, nil)
+	result, err := RunTurn(ctx, runner, writer, cfg, systemPrompt, promptText, quietMode, sess, projectInstructions, namedPromptImages(promptText, imagePaths), nil)
 	if err != nil {
 		detail := ui.SingleLine(err.Error(), 200)
 		if result != nil && result.EndingDetail != "" {
@@ -47,7 +47,7 @@ func RunExec(ctx context.Context, runner *agent.Runner, writer *ui.Writer, cfg *
 // well: observe, when set, is handed each batch of messages right after the
 // session has recorded it, which is while the turn runs. It returns the loop's
 // result, or the error that stopped the loop.
-func RunTurn(ctx context.Context, runner *agent.Runner, writer *ui.Writer, cfg *config.Config, systemPrompt string, promptText string, quietMode bool, sess *session.Session, projectInstructions *ProjectInstructions, imagePaths []string, observe func([]llm.Message)) (*agent.RunResult, error) {
+func RunTurn(ctx context.Context, runner *agent.Runner, writer *ui.Writer, cfg *config.Config, systemPrompt string, promptText string, quietMode bool, sess *session.Session, projectInstructions *ProjectInstructions, images []PromptImage, observe func([]llm.Message)) (*agent.RunResult, error) {
 	messages := []llm.Message{
 		{Role: llm.RoleSystem, Content: systemPrompt},
 	}
@@ -142,12 +142,12 @@ func RunTurn(ctx context.Context, runner *agent.Runner, writer *ui.Writer, cfg *
 	// but pre-staged :image attachments must not drop them.
 	var userMsg llm.Message
 	haveUserMsg := false
-	if !wake || len(imagePaths) > 0 {
+	if !wake || len(images) > 0 {
 		userMsg = llm.Message{
 			Role:    llm.RoleUser,
 			Content: promptWithProjectInstructions(promptText, projectInstructions),
 		}
-		userMsg.Images = preparePromptImages(imagePaths, cfg, sess, writer, quietMode)
+		userMsg.Images = preparePromptImages(images, cfg, sess, writer, quietMode)
 		messages = append(messages, userMsg)
 		haveUserMsg = true
 	}

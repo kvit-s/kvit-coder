@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -890,10 +891,16 @@ type acpEmbeddedResource struct {
 type acpImage struct {
 	data     []byte
 	mimeType string
+	// source is the path the block's uri names, which is how the prompt's
+	// text names the picture: Kvit Works writes each picture into its text as
+	// ![pasted image|320](/abs/path.png) and sends the image block with uri
+	// file:///abs/path.png. The model is sent the picture right after that
+	// line (llm.ImagePart.Source). Empty for a block with no uri.
+	source string
 }
 
 // promptText joins the prompt's blocks into the text the model is given, and
-// returns its pictures apart.
+// returns its pictures apart, each with the path its uri names.
 func promptText(blocks []acpContentBlock) (string, []acpImage, error) {
 	var parts []string
 	var images []acpImage
@@ -906,7 +913,7 @@ func promptText(blocks []acpContentBlock) (string, []acpImage, error) {
 			if err != nil {
 				return "", nil, acp.Errorf(acp.CodeInvalidParams, "an image block is not base64: %v", err)
 			}
-			images = append(images, acpImage{data: data, mimeType: b.MimeType})
+			images = append(images, acpImage{data: data, mimeType: b.MimeType, source: filePath(b.URI)})
 		case "resource_link":
 			parts = append(parts, fmt.Sprintf("[file: %s]", filePath(b.URI)))
 		case "resource":
@@ -917,11 +924,29 @@ func promptText(blocks []acpContentBlock) (string, []acpImage, error) {
 			return "", nil, acp.Errorf(acp.CodeInvalidParams, "content of type %q is not supported", b.Type)
 		}
 	}
-	return strings.Join(parts, "\n"), images, nil
+	text := strings.Join(parts, "\n")
+	for i := range images {
+		images[i].source = namedSource(text, images[i].source)
+	}
+	return text, images, nil
 }
 
 func filePath(uri string) string {
 	return strings.TrimPrefix(uri, "file://")
+}
+
+// namedSource is the form of an image block's path that the prompt's text
+// uses. Kvit Works puts the path into the uri as it is, so the two match as
+// they come; a client that percent-encodes the uri, as file URIs are written
+// in general, has its path decoded when only the decoded form is in the text.
+func namedSource(text, path string) string {
+	if path == "" || strings.Contains(text, path) {
+		return path
+	}
+	if decoded, err := url.PathUnescape(path); err == nil && strings.Contains(text, decoded) {
+		return decoded
+	}
+	return path
 }
 
 func imageExtension(mimeType string) string {
@@ -1061,13 +1086,13 @@ func (a *acpAgent) runPrompt(ctx context.Context, s *acpSession, text string, im
 	defer mcp.SetLinePrompter(nil)
 	turn.runner.SetToolStart(r.toolStart)
 
-	var imagePaths []string
+	var prompted []repl.PromptImage
 	for i, img := range images {
 		path := filepath.Join(turn.sess.TmpDir(), fmt.Sprintf("prompt-image-%d-%d%s", time.Now().UnixNano(), i, imageExtension(img.mimeType)))
 		if err := os.WriteFile(path, img.data, 0o600); err != nil {
 			return nil, fmt.Errorf("cannot keep a picture of the prompt: %v", err)
 		}
-		imagePaths = append(imagePaths, path)
+		prompted = append(prompted, repl.PromptImage{Path: path, Source: img.source})
 	}
 
 	instructions, err := repl.LoadProjectInstructions(turn.cfg, cwd)
@@ -1075,7 +1100,7 @@ func (a *acpAgent) runPrompt(ctx context.Context, s *acpSession, text string, im
 		return nil, err
 	}
 
-	result, err := repl.RunTurn(turn.runCtx, turn.runner, writer, turn.cfg, turn.systemPrompt, text, false, turn.sess, instructions, imagePaths, r.observe)
+	result, err := repl.RunTurn(turn.runCtx, turn.runner, writer, turn.cfg, turn.systemPrompt, text, false, turn.sess, instructions, prompted, r.observe)
 	// The turn's end stopped the processes started without `persistent`.
 	r.reportTasks()
 	r.sendTitle(turn.sess.Meta().Title)

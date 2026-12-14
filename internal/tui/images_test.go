@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -151,5 +152,44 @@ func TestDecodeClipboardPayloadRejectsText(t *testing.T) {
 	}
 	if _, ok := decodeClipboardPayload([]byte("")); ok {
 		t.Error("empty payload decoded as an image")
+	}
+}
+
+// A Windows path dropped into the composer under WSL is read from /mnt/c, but
+// the agent is given it as the text has it, so it can find the line that
+// names the picture.
+func TestExtractImageRefsKeepsThePathAsTyped(t *testing.T) {
+	refs := extractImageRefs(`look at "C:\My Photos\shot.png" now`, func(string) bool { return true })
+	if len(refs) != 1 || refs[0].typed != `C:\My Photos\shot.png` {
+		t.Fatalf("refs %+v", refs)
+	}
+	want := "/mnt/c/My Photos/shot.png"
+	if runtime.GOOS == "windows" {
+		want = `C:\My Photos\shot.png`
+	}
+	if refs[0].path != want {
+		t.Errorf("read from %q, want %q", refs[0].path, want)
+	}
+}
+
+// takeImages puts staged pictures first and passes each reference in the
+// prompt as typed, once, even when it names a staged file.
+func TestTakeImagesPassesReferencesAsTyped(t *testing.T) {
+	dir := t.TempDir()
+	shot := filepath.Join(dir, "shot.png")
+	other := filepath.Join(dir, "other.png")
+	for _, p := range []string{shot, other} {
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	u := &UI{pendingImages: []string{shot}}
+	got := u.takeImages("see [image1], @" + shot + " and file://" + other)
+	want := []string{shot, "file://" + other}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("images %q, want %q", got, want)
+	}
+	if u.pendingImages != nil {
+		t.Errorf("staged images left after the turn: %q", u.pendingImages)
 	}
 }

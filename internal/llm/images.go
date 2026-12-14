@@ -48,7 +48,16 @@ type ImagePart struct {
 	Width     int    `json:"width,omitempty"`
 	Height    int    `json:"height,omitempty"`
 	Size      int64  `json:"size,omitempty"`
-	Data      []byte `json:"-"`
+	// Source is the name the message's text uses for this picture, when the
+	// picture came with a prompt that names it: the path of the file Kvit
+	// Works pasted it into, which its text shows as
+	// ![pasted image|320](/abs/path.png), or the [image1] label kcu puts in
+	// its text for a pasted picture. The picture is sent right after the
+	// line that names it (inPlace), so the model reads it next to the words
+	// about it. Empty for a picture the text does not name, and on every
+	// picture written before this field existed; those follow the text.
+	Source string `json:"source,omitempty"`
+	Data   []byte `json:"-"`
 }
 
 // Name is the file name for display, never the full path.
@@ -521,14 +530,16 @@ func toChatWireMessage(m Message) chatWireMessage {
 		}
 		return out
 	}
-	parts := make([]chatContentPart, 0, len(imgs)+1)
-	if m.Content != "" {
-		parts = append(parts, chatContentPart{Type: "text", Text: m.Content})
-	}
-	for _, img := range imgs {
+	pieces := inPlace(m.Content, imgs)
+	parts := make([]chatContentPart, 0, len(pieces))
+	for _, piece := range pieces {
+		if piece.image == nil {
+			parts = append(parts, chatContentPart{Type: "text", Text: piece.text})
+			continue
+		}
 		parts = append(parts, chatContentPart{
 			Type:     "image_url",
-			ImageURL: &chatImageURL{URL: img.DataURL()},
+			ImageURL: &chatImageURL{URL: piece.image.DataURL()},
 		})
 	}
 	out.Content = parts
@@ -579,19 +590,21 @@ type responsesInputImagePart struct {
 }
 
 // toResponsesContent renders a user/system message body: a bare string when
-// text-only (byte-identical to before), or input_text plus input_image parts
-// once images are attached.
+// text-only (byte-identical to before), or input_text and input_image parts
+// in the order inPlace gives once images are attached.
 func toResponsesContent(m Message) any {
 	imgs := imagesWithData(m.Images)
 	if len(imgs) == 0 {
 		return m.Content
 	}
-	parts := make([]responsesInputImagePart, 0, len(imgs)+1)
-	if m.Content != "" {
-		parts = append(parts, responsesInputImagePart{Type: "input_text", Text: m.Content})
-	}
-	for _, img := range imgs {
-		parts = append(parts, responsesInputImagePart{Type: "input_image", ImageURL: img.DataURL()})
+	pieces := inPlace(m.Content, imgs)
+	parts := make([]responsesInputImagePart, 0, len(pieces))
+	for _, piece := range pieces {
+		if piece.image == nil {
+			parts = append(parts, responsesInputImagePart{Type: "input_text", Text: piece.text})
+			continue
+		}
+		parts = append(parts, responsesInputImagePart{Type: "input_image", ImageURL: piece.image.DataURL()})
 	}
 	return parts
 }

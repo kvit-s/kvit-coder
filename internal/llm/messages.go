@@ -254,17 +254,25 @@ func assistantBlocks(m Message) []messagesBlock {
 }
 
 func userBlocks(m Message) []messagesBlock {
-	var blocks []messagesBlock
-	if m.Content != "" {
-		blocks = append(blocks, messagesBlock{Type: "text", Text: m.Content})
+	imgs := imagesWithData(m.Images)
+	if len(imgs) == 0 {
+		if m.Content == "" {
+			return nil
+		}
+		return []messagesBlock{{Type: "text", Text: m.Content}}
 	}
-	for _, img := range imagesWithData(m.Images) {
+	var blocks []messagesBlock
+	for _, piece := range inPlace(m.Content, imgs) {
+		if piece.image == nil {
+			blocks = append(blocks, messagesBlock{Type: "text", Text: piece.text})
+			continue
+		}
 		blocks = append(blocks, messagesBlock{
 			Type: "image",
 			Source: &messagesImage{
 				Type:      "base64",
-				MediaType: img.MediaType,
-				Data:      base64.StdEncoding.EncodeToString(img.Data),
+				MediaType: piece.image.MediaType,
+				Data:      base64.StdEncoding.EncodeToString(piece.image.Data),
 			},
 		})
 	}

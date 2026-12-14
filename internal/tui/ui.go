@@ -487,18 +487,24 @@ func (u *UI) stageImage(ref string) {
 // returning the files to attach to the turn in label order: staged images
 // first ([image1..N], as the composer list showed them), @path references
 // after. Attachments and labels share this order end to end.
+//
+// A reference is passed on as the prompt's text has it, which the agent
+// turns into the file's path itself (llm.PrepareImage), because the agent
+// sends each picture to the model right after the line that names it, and
+// finds that line by the path it was given. A Windows path dropped in under
+// WSL would otherwise reach it as /mnt/c/..., which the text does not show.
 func (u *UI) takeImages(input string) []string {
-	detected := ExtractImageRefs(input, nil)
+	detected := extractImageRefs(input, nil)
 	out := make([]string, 0, len(u.pendingImages)+len(detected))
 	out = append(out, u.pendingImages...)
 	seen := map[string]bool{}
 	for _, p := range out {
 		seen[p] = true
 	}
-	for _, p := range detected {
-		if !seen[p] {
-			seen[p] = true
-			out = append(out, p)
+	for _, ref := range detected {
+		if !seen[ref.path] {
+			seen[ref.path] = true
+			out = append(out, ref.typed)
 		}
 	}
 	u.pendingImages = nil
@@ -973,7 +979,8 @@ func (u *UI) showHelp() {
 	fmt.Println("Attach images: Alt+V pastes the clipboard image as an [imageN]")
 	fmt.Println("label at the cursor, @path/to/shot.png (or drag-drop it) attaches")
 	fmt.Println("a file. The list under the input maps each label to its file,")
-	fmt.Println("so you can write \"compare [image1] with [image2]\".")
+	fmt.Println("so you can write \"compare [image1] with [image2]\". The model sees")
+	fmt.Println("each picture right after the line that names it.")
 	fmt.Println("Ctrl+V cannot carry images: the terminal intercepts it before")
 	fmt.Println("the app ever sees the keypress.")
 	fmt.Println("Long pastes: text of more than 20 lines or 2,000 characters is")

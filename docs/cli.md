@@ -12,7 +12,7 @@ are for; this file is the reference.
 |------|-------------|---------|
 | `-p <prompt>` | Run with prompt and exit | - |
 | `-pq <prompt>` | Quiet mode: only print final response | - |
-| `-image <path>` | Attach an image file to the prompt (repeatable) | - |
+| `-image <path>` | Attach an image file to the prompt (repeatable). The Nth file is `[imageN]`, the label `kvit-coder-ui` puts in its text for a pasted picture. The model is sent each picture right after the line of the prompt that first names it, by that label or by the path as given (`@shot.png` names `shot.png`), and after the prompt when the prompt names it neither way | - |
 | `-paste <path>` | Attach a text file as pasted text (repeatable). The file is copied into the session's `pastes/`, and the prompt gets a line naming it `[pasteN]`, in the order given, with its size and the copy's path, for the model to read. `kvit-coder-ui` sends a long paste this way | - |
 | `-config <path>` | Config file path | first found (see [Configure](#configure)) |
 | `-model <name>` | Override model | from config |
@@ -282,6 +282,16 @@ and writes its output into its tool result.
   `_meta.kvit.ended` and `_meta.kvit.endedDetail` say how the turn ended in the
   words of [a `-p` run's last line](#how-a-turn-ended), which tells a turn whose
   model stopped before the work was done from one that answered.
+- A prompt may have `image` blocks (`promptCapabilities.image` is declared).
+  When a block has a `uri` whose path the prompt's text names, as
+  `![pasted image|320](/home/me/shot.png)` names the block with
+  `uri` `file:///home/me/shot.png`, the model is sent that picture right
+  after the line of the text that first names the path, so a message written
+  as a picture, a paragraph about it, the next picture and a paragraph about
+  that one reaches the model in that order. A picture whose path the text does
+  not name, or whose block has no `uri`, follows the text. The session keeps
+  each picture's path, so a resumed session sends its pictures in the same
+  places.
 - A shell command that needs permission, a path outside the workspace, and a
   Model Context Protocol tool not yet allowed are asked about with
   `session/request_permission`, offering "Allow once", "Allow for this

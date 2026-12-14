@@ -50,13 +50,31 @@ func splitImageFields(input string) []string {
 // extension. The text is left untouched — the model sees "@shot.png" and the
 // pixels together. Paths are deduplicated, order kept.
 func ExtractImageRefs(input string, exists func(string) bool) []string {
+	var out []string
+	for _, ref := range extractImageRefs(input, exists) {
+		out = append(out, ref.path)
+	}
+	return out
+}
+
+// imageRef is one image file an input line refers to: path is the file to
+// read, with quotes and a file:// prefix taken off and, under WSL, a Windows
+// path made a Linux one; typed is the reference as the text has it, less its
+// quotes and its @. The two differ for a Windows path dropped into the
+// composer under WSL, which the text shows as C:\Users\me\shot.png and the
+// file system knows as /mnt/c/Users/me/shot.png.
+type imageRef struct {
+	path, typed string
+}
+
+func extractImageRefs(input string, exists func(string) bool) []imageRef {
 	if exists == nil {
 		exists = func(p string) bool {
 			_, err := os.Stat(p)
 			return err == nil
 		}
 	}
-	var out []string
+	var out []imageRef
 	seen := map[string]bool{}
 	for _, field := range splitImageFields(input) {
 		ref := strings.TrimLeft(field, "@")
@@ -69,7 +87,7 @@ func ExtractImageRefs(input string, exists func(string) bool) []string {
 		}
 		if !seen[clean] {
 			seen[clean] = true
-			out = append(out, clean)
+			out = append(out, imageRef{path: clean, typed: ref})
 		}
 	}
 	return out
