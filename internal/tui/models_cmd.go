@@ -255,7 +255,8 @@ func (u *UI) enterKey(env string) bool {
 	return true
 }
 
-// showModelPicker is :models: every row in a list, Enter to switch to one and
+// showModelPicker is :models (and :model): every row in a list, Enter to
+// switch to one and then pick its effort when it has more than one level,
 // Delete to remove one that :setup added.
 func (u *UI) showModelPicker() {
 	if u.sayNoModel() {
@@ -278,10 +279,55 @@ func (u *UI) showModelPicker() {
 		}
 		if !res.Deleted {
 			u.switchModel(res.Index + 1)
+			u.offerEffort()
 			return
 		}
 		u.removeModel(res.Index)
 	}
+}
+
+// offerEffort follows a :models switch: when the new row has more than one
+// effort level, it lists them so the effort can be set without remembering
+// :eN. Esc keeps the default the switch just set. A row with one level, or
+// none, needs no choice and is left alone.
+func (u *UI) offerEffort() {
+	if u.sayNoModel() {
+		return
+	}
+	e := u.currentEntry()
+	menu := u.cfg.EffortOptions(e)
+	if len(menu) < 2 {
+		return
+	}
+	items := make([]pickItem, len(menu))
+	active := u.effectiveEffort()
+	start := 0
+	for i, o := range menu {
+		detail := ""
+		if o.Default {
+			detail = "default"
+		}
+		items[i] = pickItem{Label: o.Display(), Detail: detail}
+		if o.Value == active {
+			start = i
+		}
+	}
+	keep := active
+	if keep == "" {
+		keep = "none"
+	}
+	res, ok := u.ask.pick(pickSpec{
+		Title: "Effort for " + e.Name,
+		Hint:  "Enter to set · Esc to keep " + keep + " · :eN changes it later",
+		Items: items,
+		Start: start,
+	})
+	if !ok {
+		return
+	}
+	u.currentEffort = menu[res.Index].Value
+	u.rememberChoice()
+	fmt.Printf("Effort set to %s for %s\n\n", menu[res.Index].Value, e.Name)
 }
 
 // rowDetail is one row's line in :models.

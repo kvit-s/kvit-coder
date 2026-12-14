@@ -720,7 +720,7 @@ func (u *UI) handleCommand(input string) bool {
 	case "setup":
 		u.runSetup()
 
-	case "models":
+	case "models", "model":
 		u.showModelPicker()
 
 	case "keys":
@@ -965,7 +965,9 @@ func (u *UI) showHelp() {
 	fmt.Println("  :paste           Stage the clipboard image for the next turn")
 	fmt.Println("  :setup           Add models (choose a provider, give its key, tick models),")
 	fmt.Println("                   or turn on web search")
-	fmt.Println("  :models          Choose a model from a list, or remove one :setup added")
+	fmt.Println("  :models, :model  Choose a model from a list, or remove one :setup added")
+	fmt.Println("                   Switching then offers the model's effort levels,")
+	fmt.Println("                   when it has more than one; :eN changes effort later")
 	fmt.Println("  :keys            Show where each API key comes from; save or forget one")
 	fmt.Println("  :mN              Switch model (e.g. :m1; the list follows)")
 	fmt.Println("  :eN, :e <level>  Set reasoning effort for the current model")

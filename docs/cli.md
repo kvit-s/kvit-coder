@@ -465,8 +465,10 @@ starting model reads its key from a variable that is not set and has no saved
 key, it offers to save one; a model at an address on this machine is not asked
 about, because a local server rarely needs a key.
 
-`:models` lists every model with its protocol, context size and the file it
-came from. Enter switches to one, and Delete removes one that `:setup` added
+`:models` (`:model` works too) lists every model with its protocol, context size and the file it
+came from. Enter switches to one, and when that model has more than one effort
+level a second list offers its efforts right away (Esc keeps the default; `:eN`
+or `:e <level>` changes it later). Delete removes one that `:setup` added
 (a model written in `config.yaml` is removed there). `:keys` lists each
 variable the models and web search read a key from and where its value comes
 from: the environment, a saved key (shown as `sk-ab…wxyz`), or nowhere. It
