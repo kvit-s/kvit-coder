@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/kvit-s/kvit-coder/internal/config"
@@ -166,5 +167,52 @@ func TestLegacySingleModelUI(t *testing.T) {
 	u.handleCommand(":m1")
 	if u.currentModel != 0 || u.activeDisplay() != "wire-go:xhigh" {
 		t.Fatalf("after :m1 display = %q", u.activeDisplay())
+	}
+}
+
+// TestModelSwitchByName: :m <name> finds a row by id, name, wire id or a part
+// only one row has, takes an :effort suffix, and otherwise leaves the
+// selection as it was.
+func TestModelSwitchByName(t *testing.T) {
+	cfg := testCatalogConfig()
+	cfg.Models = append(cfg.Models,
+		config.ModelEntry{ID: "deepseek-v4.1-flash-go", Name: "DeepSeek V4.1 Flash 1214 (Go)", Model: "deepseek-v4.1-flash",
+			Efforts: []config.EffortOption{{Value: "low"}, {Value: "high", Default: true}}},
+		config.ModelEntry{ID: "muse-spark-go", Name: "Muse Spark (Go)", Model: "muse-spark"},
+	)
+	for _, c := range []struct {
+		cmd, display, says string
+	}{
+		{":m zen", "wire-zen:high", "Switched to Zen"},
+		{":m :zen", "wire-zen:high", "Switched to Zen"},
+		{":m 2", "wire-zen:high", "Switched to Zen"},
+		{":m wire-qwen", "wire-qwen", "Switched to Qwen"},
+		{":m DeepSeek V4.1 Flash 1214 (Go)", "deepseek-v4.1-flash:high", "Switched to DeepSeek"},
+		{":m deepseek", "deepseek-v4.1-flash:high", "Switched to DeepSeek"},
+		{":m Deepseek:LOW", "deepseek-v4.1-flash:low", "(deepseek-v4.1-flash:low)"},
+		{":m flash deep", "deepseek-v4.1-flash:high", "Switched to DeepSeek"},
+		// Nothing below may move off the starting row at its effort, low.
+		{":m", "wire-go:low", "Usage: :m <name>"},
+		{":m :", "wire-go:low", "Usage: :m <name>"},
+		{":m :high", "wire-go:low", "Usage: :m <name>"},
+		{":m none-such", "wire-go:low", `unknown model "none-such"`},
+		{":m 4.1", "deepseek-v4.1-flash:high", "Switched to DeepSeek"},
+		{":m 14", "wire-go:low", `unknown model "14"`},
+		{":m m9", "wire-go:low", `unknown model "m9"`},
+		{":m spark:high", "wire-go:low", "does not support reasoning effort"},
+		{":m deepseek:max", "wire-go:low", "unknown effort level"},
+		{":m -go", "wire-go:low", `"-go" matches 3 models: :m1 go (Go), :m4 deepseek-v4.1-flash-go`},
+		// A full id is its own row, though other ids contain it.
+		{":m go", "wire-go:high", "Switched to Go"},
+	} {
+		u := New(Options{Config: cfg})
+		u.handleCommand(":e low")
+		out := captureStdout(t, func() { u.handleCommand(c.cmd) })
+		if got := u.activeDisplay(); got != c.display {
+			t.Errorf("%q selected %q, want %q", c.cmd, got, c.display)
+		}
+		if !strings.Contains(out, c.says) {
+			t.Errorf("%q printed %q, want it to say %q", c.cmd, out, c.says)
+		}
 	}
 }

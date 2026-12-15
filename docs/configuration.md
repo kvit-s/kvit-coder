@@ -91,8 +91,8 @@ cache. Setting `KVIT_RUN_ID` in the environment pins a value instead.
 ## `models`, `default_model`, `default_effort`
 
 `models:` lists the models to switch between: `:m1`, `:m2`, ... in
-kvit-coder-ui, in list order, or `--model` headless, which also takes an
-entry's `id`, `name` or `model`. [`models.md`](models.md) has worked entries
+kvit-coder-ui, in list order, or `--model` headless. Both also take an entry's
+`id`, `name` or `model`, as in `:m my-model` or `--model my-model`. [`models.md`](models.md) has worked entries
 for OpenCode.
 
 | Entry key | Description |

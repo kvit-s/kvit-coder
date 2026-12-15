@@ -469,7 +469,16 @@ about, because a local server rarely needs a key.
 came from. Enter switches to one, and when that model has more than one effort
 level a second list offers its efforts right away (Esc keeps the default; `:eN`
 or `:e <level>` changes it later). Delete removes one that `:setup` added
-(a model written in `config.yaml` is removed there). `:keys` lists each
+(a model written in `config.yaml` is removed there).
+
+`:m <name>` switches without the list. It takes a model's `id`, `name` or
+`model`, or any part that only one model has, and an optional effort:
+`:m deepseek` or `:m deepseek-v4.1-flash-go:high`. When several models match,
+it lists them and changes nothing. `:m1`, `:m2`, ... switch by position, which
+depends on the models set up on that machine and their order, so the same
+number can mean different models on two machines.
+
+`:keys` lists each
 variable the models and web search read a key from and where its value comes
 from: the environment, a saved key (shown as `sk-ab…wxyz`), or nowhere. It
 saves or forgets a key, and after the web search key is entered while search

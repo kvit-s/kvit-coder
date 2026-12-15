@@ -519,8 +519,8 @@ func (u *UI) handleCommand(input string) bool {
 		return false
 	}
 
-	// :mN / :eN select the model and its effort; :e <value> sets the effort
-	// by canonical value. This precedes the exact-match switch: no existing
+	// :mN / :eN select the model and its effort; :m <name> finds the model by
+	// id or name, and :e <value> sets the effort by canonical value. This precedes the exact-match switch: no existing
 	// command is m/e-plus-digits, and matching digits-only keeps a future
 	// :memory from colliding.
 	if kind, n, ok := config.ParseIndexedCommand(parts[0]); ok {
@@ -542,8 +542,7 @@ func (u *UI) handleCommand(input string) bool {
 		return false
 	}
 	if parts[0] == "m" {
-		fmt.Println("Usage: :mN  (e.g. :m1; the list is in :help)")
-		fmt.Println()
+		u.switchModelNamed(strings.Join(parts[1:], " "))
 		return false
 	}
 
@@ -796,10 +795,12 @@ func (u *UI) switchModel(n int) {
 		return
 	}
 
-	u.currentModel = n - 1
+	u.selectModel(n - 1)
+	u.sayModelSwitched()
+}
 
-	u.currentEffort = ""
-	u.rememberChoice()
+// sayModelSwitched prints the model and effort a switch ended on.
+func (u *UI) sayModelSwitched() {
 
 	e := u.currentEntry()
 
@@ -898,7 +899,7 @@ func (u *UI) showModels() {
 		return
 	}
 
-	fmt.Println("Models (:mN to switch):")
+	fmt.Println("Models (:mN or :m <name> to switch):")
 
 	showProfile := u.catalogUsesProfiles()
 
@@ -969,7 +970,8 @@ func (u *UI) showHelp() {
 	fmt.Println("                   Switching then offers the model's effort levels,")
 	fmt.Println("                   when it has more than one; :eN changes effort later")
 	fmt.Println("  :keys            Show where each API key comes from; save or forget one")
-	fmt.Println("  :mN              Switch model (e.g. :m1; the list follows)")
+	fmt.Println("  :mN, :m <name>   Switch model by number, or by id or name or a part of one")
+	fmt.Println("                   (e.g. :m1, :m deepseek, :m deepseek:high; the list follows)")
 	fmt.Println("  :eN, :e <level>  Set reasoning effort for the current model")
 	fmt.Println("  :version         Show build versions and the latest release")
 	fmt.Println("  :update [--check | <tag>] [--apply]")

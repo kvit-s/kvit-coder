@@ -88,6 +88,73 @@ func (u *UI) selectModel(i int) {
 	u.rememberChoice()
 }
 
+// switchModelNamed handles :m <name>: it finds the row by id, name or wire
+// id, or by a part of one that only one row has, and takes the same :effort
+// suffix as -m. Nothing changes unless both the model and the effort are
+// found.
+func (u *UI) switchModelNamed(ref string) {
+	if u.sayNoModel() {
+		return
+	}
+	model, effort := config.SplitModelEffort(ref)
+	if strings.Trim(model, ": ") == "" {
+		fmt.Println("Usage: :m <name>  (an id or name, or a part of one, with an optional :effort;")
+		fmt.Println("       :mN takes the number, e.g. :m1; the list is in :help)")
+		fmt.Println()
+		return
+	}
+	i, err := u.findModel(model)
+	if err == nil && effort != "" {
+		effort, err = u.cfg.ResolveEffort(u.models[i], effort)
+	}
+	if err != nil {
+		fmt.Printf("%v\n\n", err)
+		return
+	}
+	u.currentModel = i
+	u.currentEffort = effort
+	u.rememberChoice()
+	u.sayModelSwitched()
+}
+
+// findModel is the row ref names. What -m accepts comes first, so a full id
+// always means its own row; otherwise the words of ref are looked for in each
+// row's id, name and wire id, as the filter of :models does, and one row must
+// have them all. A part of a name is accepted only here and not by -m, where
+// a script would start on another model once a second one matched.
+func (u *UI) findModel(ref string) (int, error) {
+	_, i, err := u.cfg.ResolveModel(ref)
+	if err == nil {
+		return i, nil
+	}
+	ref = strings.ToLower(strings.TrimPrefix(ref, ":"))
+	if _, numErr := strconv.Atoi(strings.TrimPrefix(ref, "m")); numErr == nil {
+		return 0, err // a number past the end of the list, not part of a name
+	}
+	var found []int
+	for i, e := range u.models {
+		text := strings.ToLower(e.ID + " " + e.Name + " " + e.Model)
+		all := true
+		for _, word := range strings.Fields(ref) {
+			all = all && strings.Contains(text, word)
+		}
+		if all {
+			found = append(found, i)
+		}
+	}
+	switch len(found) {
+	case 0:
+		return 0, err
+	case 1:
+		return found[0], nil
+	}
+	rows := make([]string, len(found))
+	for n, i := range found {
+		rows[n] = fmt.Sprintf(":m%d %s (%s)", i+1, u.models[i].ID, u.models[i].Name)
+	}
+	return 0, fmt.Errorf("%q matches %d models: %s", ref, len(found), strings.Join(rows, ", "))
+}
+
 // reloadConfig loads the configuration again after :setup or :models changed
 // models.yaml, keeping the current row when it is still there. The agent
 // reads the files itself on its next turn; this keeps the front end's list,
