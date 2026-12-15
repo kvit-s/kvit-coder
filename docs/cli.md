@@ -423,6 +423,72 @@ from standard input.
   Any other value, and `--provider` together with `-m`, is a usage error:
   exit status 2 and the keys it takes on standard error.
 
+### kvit-coder models
+
+`kvit-coder models [--json] [--refresh] [-config <path>]` lists every chat
+model each hosted provider serves (OpenCode Zen and OpenCode Go), whether or
+not the provider has a key and whether or not the model is a row of `models:`
+or `models.yaml` yet. The `model` setting of [`kvit-coder acp`](#kvit-coder-acp)
+offers only providers with a key; this is for choosing what to add or which
+provider to sign in to. It runs no turn and makes no session. Without `--json`
+it prints a line per model for a person, with `*` on the rows. Models that are
+not for chat, such as embedding, transcription and image models, are left out,
+as they are in [`:setup`](#setting-up-models) and in the `model` setting.
+
+With `--json` it prints one object on one line, shown here spread out:
+
+```json
+{"providers": [
+  {"name": "OpenCode Zen", "key": "zen", "keyEnv": "OPENCODE_API_KEY", "hasKey": false,
+   "models": [
+     {"id": "glm-5.3-zen", "model": "glm-5.3", "name": "GLM-5.3 (Zen)", "row": false,
+      "efforts": [{"value": "low", "name": "low"}, {"value": "high", "name": "high"}],
+      "defaultEffort": "high"}],
+   "unusable": [
+     {"model": "gemini-4-argon", "name": "Gemini 4 Argon (Zen)",
+      "reason": "uses Google's Gemini protocol, which kvit-coder does not speak"}]}
+]}
+```
+
+| Field of a provider | Meaning |
+|---|---|
+| `name` | The provider's name |
+| `key` | Its short key, which [`kvit-coder auth login --provider`](#kvit-coder-auth) takes |
+| `keyEnv` | The variable its API key is saved under or read from |
+| `hasKey` | Whether a key is saved or set now. It is not checked with the provider; `kvit-coder auth status --provider <key>` does that |
+| `models` | The models kvit-coder can be put on, `[]` when there are none |
+| `unusable` | The chat models it cannot be put on, each with `model`, `name` and `reason`: one served over a protocol kvit-coder does not speak, or marked deprecated on models.dev. Absent when there are none |
+| `error` | Why the provider's list could not be fetched just now. `models` is then its older copy, or what models.dev lists for the provider. Absent otherwise |
+
+| Field of a model | Meaning |
+|---|---|
+| `id` | What `-m` and the `model` setting of `kvit-coder acp` take: the id of the row that sends this model to this provider, the first if there are several, or the id its row would get |
+| `model` | The provider's own id for the model |
+| `name` | The name the `model` setting shows |
+| `row` | Whether it is a row already |
+| `efforts`, `defaultEffort` | Its effort levels and the one it starts on, as in the `_meta` of a `model` setting's choice. Absent for a model without effort levels |
+
+Providers come in the order `:setup` lists them, and a provider's models in the
+order of their ids. Local servers and endpoints added in `:setup` as "Other
+endpoint" are not listed: kvit-coder keeps no list of what they serve.
+
+- The lists are read from the copies in `~/.kvit-coder/cache` that
+  `kvit-coder acp` uses, so with copies less than a day old nothing is sent.
+  Copies older than that or missing are fetched first, and `--refresh` fetches
+  all of them whatever their age.
+- A provider answers a request for its list without a key, but the answer can
+  differ from the one an account gets: OpenCode Zen's is longer. So a list
+  fetched without a key is kept in `<key>-models-nokey.json`, which
+  `kvit-coder acp` does not read, and the account's own list is fetched by the
+  first run after signing in.
+- With no configuration file, as on a new install, only the rows in
+  `~/.kvit-coder/models.yaml` count as rows.
+- The exit status is 0 when the list was printed; 1 when the configuration
+  could not be read, or when no provider's models could be fetched and there
+  is no earlier copy; and 2 for a flag or argument the command does not take.
+  Standard error says why, and also names each fetch that failed when the list
+  was printed all the same.
+
 ### kvit-coder update
 
 `kvit-coder update` (or `kc update`) installs the newest release over the
@@ -515,7 +581,11 @@ steps:
    `~/.kvit-coder/cache/models-dev.json`, which says each model's protocol,
    context size, effort levels and price, and it keeps the list beside it
    (`go-models.json`, `zen-models.json`), where
-   [`kvit-coder acp`](#kvit-coder-acp) reads what each provider offers.
+   [`kvit-coder acp`](#kvit-coder-acp) reads what each provider offers. Models
+   the endpoint says are for something other than chat are left out, with a
+   line saying how many: embedding, transcription, speech, live-audio, image,
+   video and decision models. Choosing "Other endpoint" does the same when the
+   endpoint gives its models a type.
 3. **Choosing.** The list shows those details beside each model. Space ticks
    models, Enter goes on, and typing filters the list.
 4. **Checking.** It shows the rows it will save, which can be changed first

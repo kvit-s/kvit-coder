@@ -47,7 +47,7 @@ func Offers(providers []Provider, lists map[string][]ListedModel, cat *Catalog, 
 		}
 		group := ProviderOffers{Provider: p}
 		for _, c := range Candidates(p, chat, cat) {
-			if c.Unsupported != "" || (c.Catalog != nil && strings.EqualFold(c.Catalog.Status, "deprecated")) {
+			if c.Unsupported != "" || c.Catalog.Deprecated() {
 				continue
 			}
 			row := Row(p, c, isTaken)
@@ -65,14 +65,81 @@ func Offers(providers []Provider, lists map[string][]ListedModel, cat *Catalog, 
 // same model id at the provider's address, or at its address for Claude's
 // messages protocol.
 func HasRow(p Provider, model string, rows []config.ModelEntry) bool {
-	for _, e := range rows {
+	return rowIndex(p, model, rows) >= 0
+}
+
+// rowIndex is the first of rows that sends model to provider p, -1 for none.
+func rowIndex(p Provider, model string, rows []config.ModelEntry) int {
+	for i, e := range rows {
 		if e.Model != model {
 			continue
 		}
 		base := strings.TrimRight(strings.TrimSpace(e.BaseURL), "/")
 		if strings.EqualFold(base, p.BaseURL) || (p.MessagesURL != "" && strings.EqualFold(base, p.MessagesURL)) {
-			return true
+			return i
 		}
 	}
-	return false
+	return -1
+}
+
+// Served is one chat model in a hosted provider's list, as `kvit-coder
+// models` prints it: one of the configuration's rows, or a model that is not
+// a row yet, with the row it would get.
+type Served struct {
+	Candidate Candidate
+	// Row is the configuration's own row when RowIndex is 0 or more, its
+	// position among the rows; the first when several send this model to this
+	// provider. Otherwise it is the row Offers gives the model, or would give
+	// it when Unusable is set.
+	Row      config.ModelEntry
+	RowIndex int
+	// Unusable says why Offers leaves the model out: a protocol kvit-coder
+	// does not speak, or deprecated on models.dev. Empty for a row and for an
+	// offer.
+	Unusable string
+}
+
+// ProviderServed is one provider's chat models, in the order of its list.
+type ProviderServed struct {
+	Provider Provider
+	Models   []Served
+}
+
+// ServedModels is every chat model in the lists of the providers given, rows
+// included; the arguments are those of Offers, which decides what can be
+// used and which id a new row gets, so an id here is the one `kvit-coder acp`
+// offers and -m takes. Every provider is in the answer, in the order given.
+func ServedModels(providers []Provider, lists map[string][]ListedModel, cat *Catalog, rows []config.ModelEntry) []ProviderServed {
+	offered := map[string]map[string]config.ModelEntry{}
+	for _, g := range Offers(providers, lists, cat, rows) {
+		byModel := map[string]config.ModelEntry{}
+		for _, o := range g.Offers {
+			byModel[o.Candidate.ID] = o.Row
+		}
+		offered[g.Provider.Key] = byModel
+	}
+	out := make([]ProviderServed, 0, len(providers))
+	for _, p := range providers {
+		group := ProviderServed{Provider: p}
+		for _, c := range Candidates(p, lists[p.Key], cat) {
+			if !c.Listed.Chats() {
+				continue
+			}
+			m := Served{Candidate: c, RowIndex: rowIndex(p, c.ID, rows)}
+			if m.RowIndex >= 0 {
+				m.Row = rows[m.RowIndex]
+			} else if row, ok := offered[p.Key][c.ID]; ok {
+				m.Row = row
+			} else {
+				m.Row = Row(p, c, nil)
+				m.Unusable = "deprecated on models.dev"
+				if c.Unsupported != "" {
+					m.Unusable = "uses " + c.Unsupported
+				}
+			}
+			group.Models = append(group.Models, m)
+		}
+		out = append(out, group)
+	}
+	return out
 }

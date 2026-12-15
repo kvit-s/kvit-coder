@@ -43,6 +43,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "       kvit-coder --benchmark [options]")
 	fmt.Fprintln(os.Stderr, "       kvit-coder acp [options]")
 	fmt.Fprintln(os.Stderr, "       kvit-coder auth status [--json] | kvit-coder auth login")
+	fmt.Fprintln(os.Stderr, "       kvit-coder models [--json] [--refresh]")
 	fmt.Fprintln(os.Stderr, "       kvit-coder update [<tag>] | kvit-coder update --check [--json]")
 	fmt.Fprintln(os.Stderr, "")
 	fmt.Fprintln(os.Stderr, "kvit-coder is a headless agent. Use kvit-coder-ui for interactive mode.")
@@ -69,6 +70,9 @@ func main() {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "auth" {
 		os.Exit(runAuth(os.Args[2:]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "models" {
+		os.Exit(runModels(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "update" {
 		os.Exit(runUpdate(os.Args[2:], os.Stdout, os.Stderr))

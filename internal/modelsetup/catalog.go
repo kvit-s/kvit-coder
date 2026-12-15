@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -98,6 +100,29 @@ func (c *Catalog) Model(providerID, modelID string) *CatalogModel {
 	return &m
 }
 
+// Listed is the models the catalog has for a provider, sorted by id and
+// without those marked deprecated, as a stand-in for the provider's own list
+// when that cannot be had. The two differ: models.dev keeps models a provider
+// has stopped serving, and lacks most of those that do not chat.
+func (c *Catalog) Listed(providerID string) []ListedModel {
+	if c == nil {
+		return nil
+	}
+	var out []ListedModel
+	for id, m := range c.Providers[providerID].Models {
+		if !m.Deprecated() {
+			out = append(out, ListedModel{ID: id})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// Deprecated reports whether models.dev marks the model as on its way out.
+func (m *CatalogModel) Deprecated() bool {
+	return m != nil && strings.EqualFold(m.Status, "deprecated")
+}
+
 // ProviderNPM is the client library a provider uses for models that name
 // none of their own.
 func (c *Catalog) ProviderNPM(providerID string) string {
@@ -113,11 +138,17 @@ func (c *Catalog) ProviderNPM(providerID string) string {
 // either, the error is returned and :setup carries on without the catalog,
 // asking for what it would have said.
 func LoadCatalog(ctx context.Context, client *http.Client, dir string, now time.Time) (*Catalog, string, error) {
-	path := filepath.Join(dir, catalogFile)
-	cached, cacheErr := readCatalogCache(path)
-	if cached != nil && now.Sub(cached.FetchedAt) < CatalogTTL && cached.covers(CatalogIDs()) {
+	if cached, fresh := CachedCatalog(dir, now); fresh {
 		return cached, "", nil
 	}
+	return RefreshCatalog(ctx, client, dir, now)
+}
+
+// RefreshCatalog is LoadCatalog without the first step: it fetches the
+// catalog however young the cached copy is.
+func RefreshCatalog(ctx context.Context, client *http.Client, dir string, now time.Time) (*Catalog, string, error) {
+	path := filepath.Join(dir, catalogFile)
+	cached, cacheErr := readCatalogCache(path)
 	fresh, err := FetchCatalog(ctx, client, now)
 	if err != nil {
 		if cached != nil {

@@ -249,8 +249,9 @@ func TestListModels(t *testing.T) {
 }
 
 // TestListModelsReadsWhatAModelIsFor: OpenCode's lists include embedding,
-// image and other models that produce no text, which setup offered beside the
-// chat models. The entries below are shaped as OpenCode sends them.
+// transcription, image and other models that cannot hold a conversation, some
+// of which produce text all the same. The entries below are shaped as OpenCode
+// sends them, but for the last four.
 func TestListModelsReadsWhatAModelIsFor(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"data":[
@@ -258,6 +259,10 @@ func TestListModelsReadsWhatAModelIsFor(t *testing.T) {
 			{"id":"bge-m3","type":"embedding","modalities":{"input":["text"],"output":["embedding"]}},
 			{"id":"gpt-6-luna-decision","type":"decision","modalities":{"output":["decision"]}},
 			{"id":"gemini-omni-1.2-flash","type":"video","modalities":{"output":["video/mp4","text"]}},
+			{"id":"gemini-nano-banana-3","type":"image","modalities":{"output":["text","image/png","image/jpeg"]}},
+			{"id":"gpt-live-1","type":"realtime","modalities":{"output":["text","audio/pcm"]}},
+			{"id":"whisper-large-v3","type":"transcription","modalities":{"input":["audio/wav"],"output":["text"]}},
+			{"id":"other-gateways-model","type":"language"},
 			{"id":"odd-shape","type":7,"modalities":["text"]},
 			{"id":"nomic-embed-text"},
 			{"id":"qwen3-coder"}
@@ -276,7 +281,11 @@ func TestListModelsReadsWhatAModelIsFor(t *testing.T) {
 		"muse-spark-1.3":        true,
 		"bge-m3":                false, // an embedding model
 		"gpt-6-luna-decision":   false, // produces no text
-		"gemini-omni-1.2-flash": true,  // produces text among other things
+		"gemini-omni-1.2-flash": false, // a video model, though it also produces text
+		"gemini-nano-banana-3":  false, // an image model, likewise
+		"gpt-live-1":            false, // a live-audio model, likewise
+		"whisper-large-v3":      false, // produces nothing but text, from sound
+		"other-gateways-model":  true,  // a type OpenCode does not use
 		"odd-shape":             true,  // fields it cannot read count as not given
 		"nomic-embed-text":      false, // no type given; the id names an embedding model
 		"qwen3-coder":           true,
@@ -381,5 +390,50 @@ func TestListCacheKeepsWhatDecidesAModelChats(t *testing.T) {
 	moved.BaseURL = "https://elsewhere.example/v1"
 	if got, _ := CachedList(dir, moved, now); got != nil {
 		t.Errorf("a list saved for another address was used: %+v", got)
+	}
+}
+
+// TestCachedListWithoutKeyReadsTheLaterList: a provider without a key is read
+// from the later of its two saved lists, and CachedList, which `kvit-coder
+// acp` reads for a provider with a key, never sees the one fetched without.
+func TestCachedListWithoutKeyReadsTheLaterList(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, sent := r.Header["Authorization"]; sent {
+			t.Errorf("asked with %q", r.Header.Get("Authorization"))
+		}
+		_, _ = io.WriteString(w, `{"data":[{"id":"open"}]}`)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	p := provider(t, "go")
+	p.BaseURL = srv.URL
+	now := time.Unix(1_800_000_000, 0)
+	if got, fresh := CachedListWithoutKey(dir, p, now); got != nil || fresh {
+		t.Errorf("with nothing saved: %+v (fresh %v)", got, fresh)
+	}
+	if _, err := RefreshListWithoutKey(context.Background(), nil, dir, p, nil, now); err != nil {
+		t.Fatal(err)
+	}
+	if got, fresh := CachedList(dir, p, now); got != nil || fresh {
+		t.Errorf("the list fetched without a key is read as the account's: %+v (fresh %v)", got, fresh)
+	}
+	read := func(at time.Time) string {
+		got, fresh := CachedListWithoutKey(dir, p, at)
+		if len(got) != 1 || !fresh {
+			t.Fatalf("read %+v (fresh %v)", got, fresh)
+		}
+		return got[0].ID
+	}
+	if err := SaveList(dir, p, []ListedModel{{ID: "account"}}, now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if id := read(now); id != "open" {
+		t.Errorf("read %s, want the later list, open", id)
+	}
+	if err := SaveList(dir, p, []ListedModel{{ID: "account"}}, now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if id := read(now.Add(2 * time.Hour)); id != "account" {
+		t.Errorf("read %s, want the later list, account", id)
 	}
 }

@@ -440,7 +440,7 @@ func (s *setupRun) fetchCandidates(p modelsetup.Provider, key string) ([]modelse
 			s.ask.say("The models.dev catalog could not be loaded (%v), so protocols and context sizes are found by a test request instead.", catErr)
 		}
 		if err == nil && len(listed) > 0 {
-			// Embedding, image and other models that produce no text cannot
+			// Embedding, image, transcription and other such models cannot
 			// run a turn, and ticking one saves a row that never answers.
 			var chat []modelsetup.ListedModel
 			for _, m := range listed {

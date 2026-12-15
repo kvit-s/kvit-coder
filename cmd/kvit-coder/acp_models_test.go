@@ -51,6 +51,7 @@ var stubLists = map[string][]map[string]any{
 		{"id": "old-model"},
 		{"id": "gemini-4"},
 		{"id": "bge-m3", "type": "embedding", "modalities": map[string]any{"output": []string{"embedding"}}},
+		{"id": "whisper-large-v3", "type": "transcription", "modalities": map[string]any{"output": []string{"text"}}},
 		{"id": "mystery-model"},
 		{"id": "broken-model"},
 		{"id": "deepseek-v4.1-flash"},
@@ -358,8 +359,9 @@ func TestACPModelSettingOffersEachProvidersModels(t *testing.T) {
 		t.Errorf("fast, which has no effort levels, has a _meta: %v", rowsByValue["fast"])
 	}
 
-	// kimi-k3 is a row already; bge-m3 is an embedding model; gemini-4 is
-	// served over Google's protocol; old-model is deprecated on models.dev.
+	// kimi-k3 is a row already; bge-m3 is an embedding model and
+	// whisper-large-v3 a transcription one; gemini-4 is served over Google's
+	// protocol; old-model is deprecated on models.dev.
 	offered, byValue := choices(groups["go"]["options"])
 	want := []string{"broken-model-go", "deepseek-v4.1-flash-go", "glm-5.3-go", "minimax-m3-go", "mystery-model-go"}
 	if !reflect.DeepEqual(offered, want) {

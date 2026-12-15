@@ -44,28 +44,61 @@ func listCachePath(dir string, p Provider) string {
 	return filepath.Join(dir, p.Key+"-models.json")
 }
 
+// keylessListCachePath is where a list fetched without a key is kept. It has
+// a file of its own because the two answers differ: in December 2026 OpenCode
+// Zen listed 129 models to a request without a key and 101 to an account's.
+// CachedList reads only the list fetched with a key, so once somebody signs in
+// `kvit-coder acp` does not offer models their account may not have.
+func keylessListCachePath(dir string, p Provider) string {
+	return filepath.Join(dir, p.Key+"-models-nokey.json")
+}
+
 // CachedList returns the provider's model list as last saved in dir, and
 // whether it is younger than CatalogTTL. The list is nil when none was saved
 // for the provider's address, or the file cannot be read.
 func CachedList(dir string, p Provider, now time.Time) ([]ListedModel, bool) {
-	data, err := os.ReadFile(listCachePath(dir, p))
-	if err != nil {
-		return nil, false
-	}
-	var c listCache
-	if json.Unmarshal(data, &c) != nil || !strings.EqualFold(strings.TrimRight(c.BaseURL, "/"), p.BaseURL) {
-		return nil, false
+	c := readListCache(listCachePath(dir, p), p)
+	return c.Models, now.Sub(c.FetchedAt) < CatalogTTL
+}
+
+// CachedListWithoutKey is CachedList for a provider that has no key now. It
+// returns the later of the list RefreshListWithoutKey saved and the one
+// CachedList reads, which is there when the provider had a key before or has
+// one in another environment.
+func CachedListWithoutKey(dir string, p Provider, now time.Time) ([]ListedModel, bool) {
+	c := readListCache(keylessListCachePath(dir, p), p)
+	if keyed := readListCache(listCachePath(dir, p), p); keyed.FetchedAt.After(c.FetchedAt) {
+		c = keyed
 	}
 	return c.Models, now.Sub(c.FetchedAt) < CatalogTTL
 }
 
+// readListCache reads one saved list. It is the zero listCache, fetched long
+// ago and empty, when there is none for the provider's address or the file
+// cannot be read.
+func readListCache(path string, p Provider) listCache {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return listCache{}
+	}
+	var c listCache
+	if json.Unmarshal(data, &c) != nil || !strings.EqualFold(strings.TrimRight(c.BaseURL, "/"), p.BaseURL) {
+		return listCache{}
+	}
+	return c
+}
+
 // SaveList keeps a provider's model list in dir.
 func SaveList(dir string, p Provider, models []ListedModel, now time.Time) error {
+	return saveList(listCachePath(dir, p), p, models, now)
+}
+
+func saveList(path string, p Provider, models []ListedModel, now time.Time) error {
 	data, err := json.Marshal(listCache{FetchedAt: now, BaseURL: p.BaseURL, Models: models})
 	if err != nil {
 		return err
 	}
-	return writeAtomic(listCachePath(dir, p), data)
+	return writeAtomic(path, data)
 }
 
 // RefreshList asks the provider which models it serves and saves the answer
@@ -76,6 +109,17 @@ func RefreshList(ctx context.Context, client *http.Client, dir string, p Provide
 		return nil, err
 	}
 	return listed, SaveList(dir, p, listed, now)
+}
+
+// RefreshListWithoutKey is RefreshList for a provider that has no key, which
+// the hosted providers answer all the same. The list is saved apart from one
+// fetched with a key; see keylessListCachePath.
+func RefreshListWithoutKey(ctx context.Context, client *http.Client, dir string, p Provider, headers map[string]string, now time.Time) ([]ListedModel, error) {
+	listed, err := ListModels(ctx, client, p.BaseURL, "", headers)
+	if err != nil {
+		return nil, err
+	}
+	return listed, saveList(keylessListCachePath(dir, p), p, listed, now)
 }
 
 // CachedCatalog returns the catalog saved in dir without fetching it, and

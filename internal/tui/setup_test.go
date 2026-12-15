@@ -600,11 +600,12 @@ func TestListFailure(t *testing.T) {
 	}
 }
 
-// TestSetupLeavesOutModelsThatCannotChat: embedding and other models that
-// produce no text are not offered, and the person is told how many were
-// left out.
+// TestSetupLeavesOutModelsThatCannotChat: embedding, transcription and other
+// models that cannot hold a conversation are not offered, and the person is
+// told how many were left out.
 func TestSetupLeavesOutModelsThatCannotChat(t *testing.T) {
 	embedding := modelsetup.ListedModel{ID: "bge-m3", Kind: "embedding", Outputs: []string{"embedding"}}
+	transcription := modelsetup.ListedModel{ID: "whisper-large-v3", Kind: "transcription", Outputs: []string{"text"}}
 
 	t.Run("some left out", func(t *testing.T) {
 		u, _ := setupHome(t, noModelConfig)
@@ -615,7 +616,7 @@ func TestSetupLeavesOutModelsThatCannotChat(t *testing.T) {
 			{title: "Set up a model provider", cancel: true},
 		}}
 		chat := modelsetup.ListedModel{ID: "muse-spark-1.3-contributor", Kind: "chat", Outputs: []string{"text"}}
-		s := scripted(u, ask, []modelsetup.ListedModel{embedding, chat}, fixtureCatalog(t), nil)
+		s := scripted(u, ask, []modelsetup.ListedModel{embedding, transcription, chat}, fixtureCatalog(t), nil)
 		var offered []string
 		s.ask = &peekAsker{scriptAsker: ask, peek: func(spec pickSpec) {
 			if strings.Contains(spec.Title, "choose models") {
@@ -629,7 +630,7 @@ func TestSetupLeavesOutModelsThatCannotChat(t *testing.T) {
 		if len(offered) != 1 || offered[0] != chat.ID {
 			t.Errorf("offered %v, want only %s", offered, chat.ID)
 		}
-		if !ask.saidSomething("Left out 1 model that cannot be used for chat") {
+		if !ask.saidSomething("Left out 2 models that cannot be used for chat") {
 			t.Errorf("no line about the model left out; said:\n%s", strings.Join(ask.said, "\n"))
 		}
 	})

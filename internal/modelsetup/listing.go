@@ -31,16 +31,32 @@ type ListedModel struct {
 	Outputs []string `json:"outputs,omitempty"`
 }
 
+// otherKinds are the kinds of model an endpoint can name that no agent turn
+// can run on. The outputs do not tell all of them apart: OpenCode's
+// transcription models produce text alone, and some of its image, video and
+// live-audio ("realtime") models produce text beside their pictures or sound.
+var otherKinds = map[string]bool{
+	"embedding":     true,
+	"embeddings":    true,
+	"transcription": true,
+	"speech":        true,
+	"realtime":      true,
+	"image":         true,
+	"video":         true,
+	"decision":      true,
+}
+
 // Chats reports whether the model can hold the conversation an agent turn
-// is. When the endpoint describes the model, it cannot if it is an embedding
-// model or produces no text. When the endpoint does not, an id with "embed"
-// in it marks an embedding model, as in Ollama's nomic-embed-text.
+// is. When the endpoint describes the model, it cannot if it is of a kind in
+// otherKinds or produces no text. A kind not listed there counts as chat,
+// because endpoints other than OpenCode have their own words for one. When the
+// endpoint does not describe it, an id with "embed" in it marks an embedding
+// model, as in Ollama's nomic-embed-text.
 func (m ListedModel) Chats() bool {
 	if m.Kind == "" && len(m.Outputs) == 0 {
 		return !strings.Contains(strings.ToLower(m.ID), "embed")
 	}
-	switch strings.ToLower(m.Kind) {
-	case "embedding", "embeddings":
+	if otherKinds[strings.ToLower(m.Kind)] {
 		return false
 	}
 	if len(m.Outputs) == 0 {

@@ -32,6 +32,9 @@ type offerSources struct {
 
 	staleCatalog bool
 	staleLists   []modelsetup.Provider
+	// force has refresh fetch the catalog however young the copy on disk is,
+	// for `kvit-coder models --refresh`.
+	force bool
 }
 
 // readOfferSources reads the caches. Nothing is fetched, and nothing is read
@@ -98,10 +101,12 @@ func (src offerSources) find(cfg *config.Config, ref string) (modelsetup.Offer, 
 
 // refresh fetches what is out of date or missing and saves it in the cache
 // directory, the catalog and each list at the same time. A fetch that fails
-// is said on log and leaves the copy on disk as it was.
-func (src offerSources) refresh(ctx context.Context, cfg *config.Config, log io.Writer) {
+// is said on log and leaves the copy on disk as it was; the failures of the
+// lists are also returned, by the provider's key.
+func (src offerSources) refresh(ctx context.Context, cfg *config.Config, log io.Writer) map[string]error {
+	failed := map[string]error{}
 	if src.dir == "" {
-		return
+		return failed
 	}
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -114,7 +119,11 @@ func (src offerSources) refresh(ctx context.Context, cfg *config.Config, log io.
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, warn, err := modelsetup.LoadCatalog(ctx, nil, src.dir, time.Now())
+			load := modelsetup.LoadCatalog
+			if src.force {
+				load = modelsetup.RefreshCatalog
+			}
+			_, warn, err := load(ctx, nil, src.dir, time.Now())
 			switch {
 			case err != nil:
 				say("kvit-coder: the models.dev catalog could not be fetched: %v", err)
@@ -128,12 +137,22 @@ func (src offerSources) refresh(ctx context.Context, cfg *config.Config, log io.
 		go func(p modelsetup.Provider) {
 			defer wg.Done()
 			headers := cfg.HeadersFor(config.ModelEntry{Headers: p.Headers})
-			if _, err := modelsetup.RefreshList(ctx, nil, src.dir, p, config.LookupKey(p.KeyEnv), headers, time.Now()); err != nil {
+			var err error
+			if key := config.LookupKey(p.KeyEnv); key != "" {
+				_, err = modelsetup.RefreshList(ctx, nil, src.dir, p, key, headers, time.Now())
+			} else {
+				_, err = modelsetup.RefreshListWithoutKey(ctx, nil, src.dir, p, headers, time.Now())
+			}
+			if err != nil {
 				say("kvit-coder: %s did not list its models: %v", p.Name, err)
+				mu.Lock()
+				failed[p.Key] = err
+				mu.Unlock()
 			}
 		}(p)
 	}
 	wg.Wait()
+	return failed
 }
 
 // findOffer finds the offer whose id is ref. When the cached lists have none
