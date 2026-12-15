@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/kvit-s/kvit-coder/internal/llm"
+	"github.com/kvit-s/kvit-coder/internal/modelsetup"
 )
 
 // These tests drive `kvit-coder acp` as a client would: JSON-RPC lines on a
@@ -123,6 +124,9 @@ type acpClient struct {
 	forms []map[string]any
 	log   *bytes.Buffer
 	done  chan error
+	// stopped is closed once the agent has stopped (stop).
+	stopOnce sync.Once
+	stopped  chan struct{}
 }
 
 func startACP(t *testing.T, configPath string) *acpClient {
@@ -131,7 +135,7 @@ func startACP(t *testing.T, configPath string) *acpClient {
 	outR, outW := io.Pipe()
 	var log bytes.Buffer
 	agent := newACPAgent(acpOptions{ConfigPath: configPath, Log: &lockedWriter{w: &log}})
-	c := &acpClient{t: t, in: inW, lines: make(chan map[string]any, 1000), log: &log, done: make(chan error, 1)}
+	c := &acpClient{t: t, in: inW, lines: make(chan map[string]any, 1000), log: &log, done: make(chan error, 1), stopped: make(chan struct{})}
 	go func() {
 		err := agent.serve(context.Background(), inR, outW)
 		outW.Close()
@@ -150,15 +154,23 @@ func startACP(t *testing.T, configPath string) *acpClient {
 		}
 		close(c.lines)
 	}()
-	t.Cleanup(func() {
-		inW.Close()
+	t.Cleanup(c.stop)
+	return c
+}
+
+// stop closes the agent's input, as a client going away does, and waits for
+// the agent to return.
+func (c *acpClient) stop() {
+	c.stopOnce.Do(func() {
+		c.in.Close()
 		select {
 		case <-c.done:
 		case <-time.After(10 * time.Second):
-			t.Error("the agent did not stop when its input closed")
+			c.t.Error("the agent did not stop when its input closed")
 		}
+		close(c.stopped)
 	})
-	return c
+	<-c.stopped
 }
 
 type lockedWriter struct {
@@ -322,6 +334,13 @@ func newACPFixture(t *testing.T, extraConfig string) *acpFixture {
 	}
 	t.Setenv("HOME", f.home)
 	t.Setenv("KVIT_CODER_CONFIG", "")
+	// A provider key in the environment would have the model setting offer
+	// that provider's models, fetched from the provider itself.
+	for _, p := range modelsetup.Providers {
+		if p.KeyEnv != "" {
+			t.Setenv(p.KeyEnv, "")
+		}
+	}
 	body := fmt.Sprintf(`llm:
   base_url: %s
   model: test-model

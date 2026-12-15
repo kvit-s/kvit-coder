@@ -17,18 +17,18 @@ const listTimeout = 20 * time.Second
 
 // ListedModel is one model an endpoint says it serves.
 type ListedModel struct {
-	ID string
+	ID string `json:"id"`
 	// Context is the context size the endpoint reports, or 0: vLLM puts
 	// max_model_len in its model list, and for llama.cpp ServerContext asks
 	// /props. Hosted gateways report nothing here; models.dev has it.
-	Context int
+	Context int `json:"context,omitempty"`
 	// Kind and Outputs are what the endpoint says the model is for, when it
 	// says. OpenCode gives each model a type ("chat", "embedding", "image",
 	// "video" and others) and the kinds of output it produces ("text",
 	// "embedding", "image/png"). llama.cpp, vLLM, Ollama and LM Studio give
 	// neither, so both are empty for a local server.
-	Kind    string
-	Outputs []string
+	Kind    string   `json:"kind,omitempty"`
+	Outputs []string `json:"outputs,omitempty"`
 }
 
 // Chats reports whether the model can hold the conversation an agent turn

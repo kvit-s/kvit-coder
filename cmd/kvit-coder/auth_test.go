@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kvit-s/kvit-coder/internal/config"
+	"github.com/kvit-s/kvit-coder/internal/modelsetup"
 )
 
 const authTestKey = "sk-auth-test-0123456789abcdefQRST"
@@ -274,5 +275,87 @@ func TestAuthLoginEmptyInputSavesNothing(t *testing.T) {
 	}
 	if config.SavedKey("AUTH_TEST_KEY") != "" {
 		t.Error("a key was saved")
+	}
+}
+
+// hostProvider makes the fixture's server the hosted provider "go", whose
+// key is read from AUTH_TEST_KEY, for --provider.
+func (f *authFixture) hostProvider(t *testing.T) {
+	t.Helper()
+	providers := modelsetup.Providers
+	t.Cleanup(func() { modelsetup.Providers = providers })
+	modelsetup.Providers = []modelsetup.Provider{
+		{Key: "go", Name: "OpenCode Go", Short: "Go", Kind: modelsetup.Hosted,
+			BaseURL: f.server.URL + "/v1", MessagesURL: f.server.URL, KeyEnv: "AUTH_TEST_KEY",
+			KeyPage: "https://keys.example/", Headers: []string{"User-Agent=kvit-coder"}},
+		{Key: "local", Name: "Local server", Short: "local", Kind: modelsetup.Local, BaseURL: "http://localhost:8080/v1"},
+	}
+}
+
+// --provider signs in to a hosted provider none of whose models is set up:
+// the key is checked against the provider's model list and saved under its
+// variable, and the status says so with no model named. No configuration
+// file is needed.
+func TestAuthProviderFlagSignsInWithoutAModel(t *testing.T) {
+	f := newAuthFixture(t, nil)
+	f.hostProvider(t)
+	t.Setenv("KVIT_CODER_CONFIG", "")
+	if err := os.Remove(f.config); err != nil {
+		t.Fatal(err)
+	}
+
+	st := statusJSON(t, time.Second, "--provider", "go")
+	if st["loggedIn"] != false || st["provider"] != "OpenCode Go" || !strings.Contains(st["reason"].(string), "AUTH_TEST_KEY") {
+		t.Fatalf("status before login = %v", st)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := authLogin([]string{"--provider", "go"}, strings.NewReader(authTestKey+"\n"), &stdout, &stderr, time.Second)
+	if code != 0 {
+		t.Fatalf("exit %d; stdout %s; stderr %s", code, stdout.String(), stderr.String())
+	}
+	if got := config.SavedKey("AUTH_TEST_KEY"); got != authTestKey {
+		t.Errorf("saved key %q, want the key typed", got)
+	}
+	if !strings.Contains(stdout.String(), "Signing in to OpenCode Go.\n") || !strings.Contains(stdout.String(), "https://keys.example/") {
+		t.Errorf("stdout = %q", stdout.String())
+	}
+
+	st = statusJSON(t, time.Second, "--provider", "go")
+	if st["loggedIn"] != true || st["provider"] != "OpenCode Go" || st["model"] != "" {
+		t.Errorf("status after login = %v", st)
+	}
+	stdout.Reset()
+	if code := authStatus([]string{"--provider", "go"}, &stdout, &stderr, time.Second); code != 0 || stdout.String() != "Signed in to OpenCode Go with an API key.\n" {
+		t.Errorf("exit %d, text %q", code, stdout.String())
+	}
+}
+
+// An unknown provider key, one that is not a hosted provider, and --provider
+// with -m are usage errors for both commands.
+func TestAuthProviderFlagRefusals(t *testing.T) {
+	f := newAuthFixture(t, nil)
+	f.hostProvider(t)
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--provider", "nope"}, "use one of: go (OpenCode Go)"},
+		{[]string{"--provider", "local"}, "is not a hosted provider"},
+		{[]string{"--provider", "go", "-m", "test"}, "cannot be used together"},
+	}
+	for _, c := range cases {
+		var stdout, stderr bytes.Buffer
+		if code := authStatus(c.args, &stdout, &stderr, time.Second); code != 2 || !strings.Contains(stderr.String(), c.want) {
+			t.Errorf("auth status %v: exit %d, stderr %q", c.args, code, stderr.String())
+		}
+		stdout.Reset()
+		stderr.Reset()
+		if code := authLogin(c.args, strings.NewReader(authTestKey+"\n"), &stdout, &stderr, time.Second); code != 2 || !strings.Contains(stderr.String(), c.want) {
+			t.Errorf("auth login %v: exit %d, stderr %q", c.args, code, stderr.String())
+		}
+	}
+	if f.requests != 0 || config.SavedKey("AUTH_TEST_KEY") != "" {
+		t.Errorf("a refused command asked the provider (%d requests) or saved a key", f.requests)
 	}
 }

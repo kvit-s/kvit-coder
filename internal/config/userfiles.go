@@ -168,6 +168,24 @@ func (c *Config) mergeSavedModels(path string) error {
 	return nil
 }
 
+// AddSavedModel puts a row that has just been appended to models.yaml into
+// this loaded configuration where Load would have put it, had the row been in
+// the file when Load read it: after every other row, with the llm: block's
+// model made a row first when the configuration has no models: list.
+func (c *Config) AddSavedModel(e ModelEntry) {
+	if len(c.Models) == 0 && c.LLM.Model != "" {
+		c.Models = c.ModelList()
+	}
+	if c.savedModelsPath == "" {
+		path, err := SavedModelsPath()
+		if err == nil {
+			c.savedModelsStart = len(c.Models)
+			c.savedModelsPath = path
+		}
+	}
+	c.Models = append(c.Models, e)
+}
+
 // FromSavedModels reports whether row i of the model list came from
 // models.yaml rather than from the config file.
 func (c *Config) FromSavedModels(i int) bool {
@@ -360,6 +378,24 @@ func AppendSavedModels(rows ...ModelEntry) error {
 		return err
 	}
 	return WriteSavedModels(append(existing, rows...))
+}
+
+// AppendSavedModelOnce adds a row at the end of ~/.kvit-coder/models.yaml
+// unless the file already has a row with its id, and reports whether it
+// added it. Two programs adding the same model at once, such as two
+// `kvit-coder acp` processes given the same choice, then leave one row rather
+// than two with the same id, which Load would refuse.
+func AppendSavedModelOnce(row ModelEntry) (bool, error) {
+	existing, err := ReadSavedModels()
+	if err != nil {
+		return false, err
+	}
+	for _, e := range existing {
+		if strings.EqualFold(e.ID, row.ID) {
+			return false, nil
+		}
+	}
+	return true, WriteSavedModels(append(existing, row))
 }
 
 // RemoveSavedModel deletes the row with this id from ~/.kvit-coder/models.yaml

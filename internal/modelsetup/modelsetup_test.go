@@ -352,3 +352,34 @@ func TestProbeMessagesAddress(t *testing.T) {
 		t.Errorf("after SetBackend: %+v", entry)
 	}
 }
+
+// TestListCacheKeepsWhatDecidesAModelChats: a saved list keeps each model's
+// kind and outputs, which Chats reads, goes stale after CatalogTTL, and is not
+// used for a provider whose address has changed since.
+func TestListCacheKeepsWhatDecidesAModelChats(t *testing.T) {
+	dir := t.TempDir()
+	p := provider(t, "go")
+	now := time.Unix(1_800_000_000, 0)
+	listed := []ListedModel{
+		{ID: "glm-5.3", Kind: "chat", Outputs: []string{"text"}},
+		{ID: "bge-m3", Kind: "embedding", Outputs: []string{"embedding"}},
+	}
+	if err := SaveList(dir, p, listed, now); err != nil {
+		t.Fatal(err)
+	}
+	got, fresh := CachedList(dir, p, now.Add(time.Hour))
+	if !fresh || !reflect.DeepEqual(got, listed) {
+		t.Fatalf("read back %+v (fresh %v), want %+v", got, fresh, listed)
+	}
+	if got[1].Chats() {
+		t.Error("the embedding model chats after a round trip through the cache")
+	}
+	if _, fresh := CachedList(dir, p, now.Add(CatalogTTL+time.Minute)); fresh {
+		t.Error("a list older than CatalogTTL reads as fresh")
+	}
+	moved := p
+	moved.BaseURL = "https://elsewhere.example/v1"
+	if got, _ := CachedList(dir, moved, now); got != nil {
+		t.Errorf("a list saved for another address was used: %+v", got)
+	}
+}

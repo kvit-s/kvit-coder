@@ -18,18 +18,21 @@ import (
 
 	"github.com/kvit-s/kvit-coder/internal/authstatus"
 	"github.com/kvit-s/kvit-coder/internal/config"
+	"github.com/kvit-s/kvit-coder/internal/llm"
 	"github.com/kvit-s/kvit-coder/internal/modelsetup"
 )
 
 // authUsage is the text for `kvit-coder auth` with no or an unknown command.
 func authUsage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: kvit-coder auth status [--json] [-config <path>] [-m <model>]")
-	fmt.Fprintln(w, "       kvit-coder auth login [-config <path>] [-m <model>]")
+	fmt.Fprintln(w, "Usage: kvit-coder auth status [--json] [-config <path>] [-m <model> | --provider <key>]")
+	fmt.Fprintln(w, "       kvit-coder auth login [-config <path>] [-m <model> | --provider <key>]")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "status  says whether the provider of the model a turn would use accepts its key now.")
 	fmt.Fprintln(w, "        It sends one request that needs the key (the provider's model list); no turn runs.")
 	fmt.Fprintln(w, "login   asks for that provider's key, checks it, and saves it in ~/.kvit-coder/credentials.json,")
 	fmt.Fprintln(w, "        where kvit-coder-ui's :keys keeps it.")
+	fmt.Fprintln(w)
+	fmt.Fprintf(w, "--provider names a hosted provider instead of a model: %s.\n", hostedProviderList())
 }
 
 // runAuth implements "kvit-coder auth status" and "kvit-coder auth login".
@@ -58,6 +61,9 @@ func runAuth(args []string) int {
 type authFlags struct {
 	configPath string
 	model      string
+	// provider is a hosted provider's short key ("go"), for a provider
+	// none of whose models is set up yet.
+	provider string
 }
 
 func newAuthFlagSet(name string, stderr io.Writer, f *authFlags) *flag.FlagSet {
@@ -66,6 +72,7 @@ func newAuthFlagSet(name string, stderr io.Writer, f *authFlags) *flag.FlagSet {
 	fs.StringVar(&f.configPath, "config", "", "path to config file (default: the first of $KVIT_CODER_CONFIG, ./config.yaml, ~/.kvit-coder/config.yaml, config.yaml beside the binary)")
 	fs.StringVar(&f.model, "model", "", "the model to check, as --model names it for a turn (default: the model a turn starts on)")
 	fs.StringVar(&f.model, "m", "", "shorthand for --model")
+	fs.StringVar(&f.provider, "provider", "", "a hosted provider to sign in to, by its short key ("+hostedProviderList()+"), in place of a model")
 	fs.Usage = func() {
 		authUsage(stderr)
 		fmt.Fprintln(stderr)
@@ -74,10 +81,50 @@ func newAuthFlagSet(name string, stderr io.Writer, f *authFlags) *flag.FlagSet {
 	return fs
 }
 
+// hostedProviderList is the keys --provider takes, each with its provider's
+// name: "zen (OpenCode Zen), go (OpenCode Go)".
+func hostedProviderList() string {
+	var parts []string
+	for _, p := range modelsetup.Providers {
+		if p.Kind == modelsetup.Hosted {
+			parts = append(parts, fmt.Sprintf("%s (%s)", p.Key, p.Name))
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+// hostedProvider is the hosted provider whose short key is key.
+func hostedProvider(key string) (modelsetup.Provider, error) {
+	for _, p := range modelsetup.Providers {
+		if p.Kind == modelsetup.Hosted && strings.EqualFold(p.Key, strings.TrimSpace(key)) {
+			return p, nil
+		}
+	}
+	return modelsetup.Provider{}, fmt.Errorf("--provider %q is not a hosted provider; use one of: %s", key, hostedProviderList())
+}
+
+// checkFlags refuses what the two commands cannot do: a model and a provider
+// at once, and a provider key that names no hosted provider. Either is a
+// usage error.
+func (f authFlags) checkFlags() error {
+	if f.provider == "" {
+		return nil
+	}
+	if f.model != "" {
+		return errors.New("-m and --provider cannot be used together: name a model or a provider")
+	}
+	_, err := hostedProvider(f.provider)
+	return err
+}
+
 // authTarget finds the model a turn would use with these flags, the way
 // prepareTurn and resolveModelSelection find it, and returns what a request
-// to its provider needs. The error is a sentence for Status.Reason.
+// to its provider needs; with --provider, what a request to that provider
+// needs. The error is a sentence for Status.Reason.
 func authTarget(f authFlags, stderr io.Writer) (authstatus.Target, error) {
+	if f.provider != "" {
+		return providerTarget(f, stderr)
+	}
 	path, note, err := config.ResolveNamed(f.configPath, config.DefaultConfigName)
 	if note != "" {
 		fmt.Fprintln(stderr, note)
@@ -96,20 +143,60 @@ func authTarget(f authFlags, stderr io.Writer) (authstatus.Target, error) {
 		idx = 0
 	}
 	entry := list[idx]
-	if ref, _ := config.SplitModelEffort(f.model); ref != "" && len(cfg.Models) > 0 {
-		// With no models: list a turn's --model only renames the model at
-		// the llm: block's address, which is the same provider and key.
+	if ref, _ := config.SplitModelEffort(f.model); ref != "" {
 		e, _, err := cfg.ResolveModel(ref)
 		if err != nil {
+			// A model a hosted provider offers and no row has is added by a
+			// turn's -m; only its provider and key matter here, so its row
+			// is built and not saved.
+			if o, ok := findOffer(context.Background(), cfg, ref, stderr); ok {
+				e, err = o.Row, nil
+			}
+		}
+		switch {
+		case err == nil:
+			entry = e
+		case len(cfg.Models) > 0:
 			return authstatus.Target{}, fmt.Errorf("the model could not be selected: %v", err)
 		}
-		entry = e
+		// With no models: list any other --model only renames the model at
+		// the llm: block's address, which is the same provider and key.
 	}
 	cfg.ApplyModel(entry, "")
 	if cfg.LLM.Model == "" {
 		return authstatus.Target{}, fmt.Errorf("no model is set up: run kvit-coder-ui (kcu) and use :setup, or add a models: entry to %s", path)
 	}
 	return authstatus.TargetOf(cfg), nil
+}
+
+// providerTarget is what checking a key with a hosted provider needs: its
+// address, its key variable and its headers, laid over llm.headers when a
+// configuration is found. The key is checked against the provider's model
+// list, which needs no model, so Target.Model is empty. A provider can be
+// signed in to before any configuration exists, as on a new install.
+func providerTarget(f authFlags, stderr io.Writer) (authstatus.Target, error) {
+	p, err := hostedProvider(f.provider)
+	if err != nil {
+		return authstatus.Target{}, err
+	}
+	cfg := &config.Config{}
+	if path, note, err := config.ResolveNamed(f.configPath, config.DefaultConfigName); err == nil {
+		if note != "" {
+			fmt.Fprintln(stderr, note)
+		}
+		if cfg, err = config.Load(path); err != nil {
+			return authstatus.Target{}, fmt.Errorf("the configuration could not be loaded: %v", err)
+		}
+	} else if f.configPath != "" {
+		return authstatus.Target{}, fmt.Errorf("no configuration was found: %v", err)
+	}
+	return authstatus.Target{
+		BaseURL: p.BaseURL,
+		Backend: llm.BackendChatCompletions,
+		Key:     config.LookupKey(p.KeyEnv),
+		KeyEnv:  p.KeyEnv,
+		Headers: cfg.HeadersFor(config.ModelEntry{Headers: p.Headers}),
+	}, nil
 }
 
 // authStatus implements "kvit-coder auth status". It exits 0 whether or not
@@ -127,6 +214,10 @@ func authStatus(args []string, stdout, stderr io.Writer, timeout time.Duration) 
 	}
 	if fs.NArg() > 0 {
 		fs.Usage()
+		return 2
+	}
+	if err := f.checkFlags(); err != nil {
+		fmt.Fprintf(stderr, "kvit-coder auth status: %v\n", err)
 		return 2
 	}
 
@@ -147,7 +238,11 @@ func authStatus(args []string, stdout, stderr io.Writer, timeout time.Duration) 
 		return 0
 	}
 	if st.LoggedIn {
-		fmt.Fprintf(stdout, "Signed in to %s with an API key; the key works for %s.\n", st.Provider, st.Model)
+		if st.Model == "" {
+			fmt.Fprintf(stdout, "Signed in to %s with an API key.\n", st.Provider)
+		} else {
+			fmt.Fprintf(stdout, "Signed in to %s with an API key; the key works for %s.\n", st.Provider, st.Model)
+		}
 		return 0
 	}
 	fmt.Fprintf(stdout, "Not signed in: %s.\n", strings.TrimRight(st.Reason, "."))
@@ -180,6 +275,10 @@ func authLogin(args []string, stdin io.Reader, stdout, stderr io.Writer, timeout
 		fs.Usage()
 		return 2
 	}
+	if err := f.checkFlags(); err != nil {
+		fmt.Fprintf(stderr, "kvit-coder auth login: %v\n", err)
+		return 2
+	}
 
 	target, err := authTarget(f, stderr)
 	if err != nil {
@@ -197,7 +296,11 @@ func authLogin(args []string, stdin io.Reader, stdout, stderr io.Writer, timeout
 	}
 
 	credPath, _ := config.CredentialsPath()
-	fmt.Fprintf(stdout, "Signing in to %s for %s.\n", provider, target.Model)
+	if target.Model == "" {
+		fmt.Fprintf(stdout, "Signing in to %s.\n", provider)
+	} else {
+		fmt.Fprintf(stdout, "Signing in to %s for %s.\n", provider, target.Model)
+	}
 	fmt.Fprintf(stdout, "The key is saved under %s in %s, where kvit-coder-ui's :keys keeps it.\n", target.KeyEnv, credPath)
 	if p, ok := modelsetup.HostedAt(target.BaseURL); ok && p.KeyPage != "" {
 		fmt.Fprintf(stdout, "%s issues keys at %s\n", p.Name, p.KeyPage)

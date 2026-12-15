@@ -176,7 +176,20 @@ func prepareTurn(opts turnOptions) (turn *preparedTurn, err error) {
 	if effort == nil {
 		effort = &stringFlag{}
 	}
-	resolveModelSelection(cfg, opts.ModelRef, effort, opts.APIBackend, opts.BaseURL)
+	// Whether the caller fixed the run id is read before anything below can
+	// set it: building a provider's headers to add an offered model sets one
+	// for the process (config.HeadersFor), and the session's own must still
+	// be pinned below.
+	runIDGiven := os.Getenv(session.RunIDVar) != ""
+	// A -m naming a model a hosted provider offers, and no row has, adds its
+	// row; a benchmark run keeps to the rows of its config file.
+	var offered func(string) (config.ModelEntry, bool, error)
+	if !benchmarking {
+		offered = func(ref string) (config.ModelEntry, bool, error) {
+			return offeredModel(parent, cfg, ref, os.Stderr)
+		}
+	}
+	resolveModelSelection(cfg, opts.ModelRef, effort, opts.APIBackend, opts.BaseURL, offered)
 	// A fresh install names no model until one is set up. Saying so here
 	// beats the endpoint's answer to a request for a model called "".
 	if cfg.LLM.Model == "" {
@@ -359,7 +372,7 @@ func prepareTurn(opts turnOptions) (turn *preparedTurn, err error) {
 		// Pin the run ID to the session, unless the caller already chose one.
 		// Endpoints that route by a session header then send every turn of
 		// this conversation to the backend that already holds its prompt cache.
-		if os.Getenv(session.RunIDVar) == "" {
+		if !runIDGiven {
 			os.Setenv(session.RunIDVar, session.RunIDFor(name))
 		}
 		if sess, err = sessionMgr.Open(name); err != nil {

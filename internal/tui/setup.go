@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,8 +44,8 @@ type setupRun struct {
 
 func (u *UI) newSetupRun() *setupRun {
 	dir := ""
-	if d, err := config.UserDir(); err == nil {
-		dir = filepath.Join(d, "cache")
+	if d, err := modelsetup.CacheDir(); err == nil {
+		dir = d
 	}
 	s := &setupRun{u: u, ask: u.ask, catalogDir: dir, typedKeys: map[string]string{}}
 	s.listModels = func(ctx context.Context, baseURL, key string, headers map[string]string) ([]modelsetup.ListedModel, error) {
@@ -423,6 +422,11 @@ func (s *setupRun) fetchCandidates(p modelsetup.Provider, key string) ([]modelse
 			}
 			var err error
 			listed, err = s.listModels(ctx, p.BaseURL, key, headers)
+			// A hosted provider's list is kept beside the catalog, where
+			// `kvit-coder acp` reads what the provider offers.
+			if err == nil && p.Kind == modelsetup.Hosted && s.catalogDir != "" {
+				_ = modelsetup.SaveList(s.catalogDir, p, listed, time.Now())
+			}
 			wg.Wait()
 			if err == nil && p.Kind == modelsetup.Local {
 				fillServerContext(ctx, p.BaseURL, listed)

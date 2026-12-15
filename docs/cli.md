@@ -15,7 +15,7 @@ are for; this file is the reference.
 | `-image <path>` | Attach an image file to the prompt (repeatable). The Nth file is `[imageN]`, the label `kvit-coder-ui` puts in its text for a pasted picture. The model is sent each picture right after the line of the prompt that first names it, by that label or by the path as given (`@shot.png` names `shot.png`), and after the prompt when the prompt names it neither way | - |
 | `-paste <path>` | Attach a text file as pasted text (repeatable). The file is copied into the session's `pastes/`, and the prompt gets a line naming it `[pasteN]`, in the order given, with its size and the copy's path, for the model to read. `kvit-coder-ui` sends a long paste this way | - |
 | `-config <path>` | Config file path | first found (see [Configure](#configure)) |
-| `-model <name>` | Override model | from config |
+| `-model <name>` | Override model: a row of the config's `models:` or `models.yaml` by number, id, name or model id, with `:effort` after it if wanted (`glm-5.3-go:max`). An id that only a hosted provider offers, as [`kvit-coder acp`](#kvit-coder-acp) lists them (`deepseek-v4.1-flash-go`), adds that model's row to `models.yaml` first | from config |
 | `-base-url <url>` | Override LLM endpoint | from config |
 | `-agent-file <path>` | Append file content to system prompt | - |
 | `--project-instructions <path>` | Read this file as the [project instructions](mcp.md#project-instructions) for this run, in place of `CLAUDE.md` in the launch directory. A relative path resolves from the launch directory; a file that does not exist ends the run with exit status 1 | `agent.project_instructions.path` |
@@ -259,13 +259,68 @@ standard error, and a command the model runs reads nothing from standard input
 and writes its output into its tool result.
 
 - Sessions are kvit-coder sessions, and a session's id is its name.
-  `session/new` makes one whose workspace is the `cwd` the client sends;
+  `session/new` names one whose workspace is the `cwd` the client sends;
   `session/resume` reopens one; `session/load` reopens it and first sends its
   history as updates; `session/list` gives the sessions whose workspace is the
   directory asked about; `session/close` stops its prompt if one runs.
-- Each session has a `model` setting, from the config's `models:` catalogue,
-  and a `thought_level` setting, the chosen model's effort menu, changed with
-  `session/set_config_option` as `--model` and `--effort` change them.
+- A session made by `session/new` is written to `~/.kvit-coder/sessions` at its
+  first `session/prompt`. Until then nothing is on disk, so a client may open a
+  session only to read its settings, change them with
+  `session/set_config_option`, and end the process: nothing is left behind, the
+  session is not in `session/list`, and a `session/load` of it answers that
+  there is no such session. The `initialize` answer says so with
+  `"_meta": {"sessionsWrittenAtFirstPrompt": true}` beside `protocolVersion`;
+  versions without the key wrote the session at `session/new`.
+- Each session has a `model` setting (category `model`) and, for a model with
+  effort levels, an `effort` setting (category `thought_level`), the model's
+  effort menu. `session/set_config_option` changes them as `--model` and
+  `--effort` change them, and its answer gives both settings again.
+- The `model` setting offers the model rows (the config's `models:` and
+  `~/.kvit-coder/models.yaml`), each by its id. It also offers the chat models
+  each hosted provider serves (OpenCode Zen and OpenCode Go) when the
+  provider's key is saved in `~/.kvit-coder/credentials.json` or set in its
+  environment variable: the models `:setup` would let you tick, less those
+  marked deprecated on models.dev and those a row already sends to that
+  provider. An offered model's value is the id its row would get from `:setup`
+  (`deepseek-v4.1-flash-go`) and its name the row's name ("DeepSeek V4.1 Flash
+  (Go)"), so a value a client keeps names the same model once the row exists.
+  When there are offered models, the choices are groups
+  (`SessionConfigSelectGroup`, `{"group", "name", "options"}`): first the rows,
+  group `rows` named "Your models", then one group per provider with models to
+  offer, its id the provider's short key (`zen`, `go`) and its name the
+  provider's ("OpenCode Go"). With none, the choices are the rows as a plain
+  list, as in versions before groups. Local servers and endpoints added in
+  `:setup` as "Other endpoint" are offered only as rows.
+- Every model choice, row or offered, has its effort levels in `_meta`:
+  `"_meta": {"efforts": [{"value": "low", "name": "low"}, …],
+  "defaultEffort": "high"}`, the values and names the `effort` setting would
+  list once the model is chosen, in its order, and the one it starts on. A
+  model without effort levels has no `_meta`.
+- When a hosted provider has no key, the `model` setting itself names it:
+  `"_meta": {"providersWithoutKey": [{"name": "OpenCode Zen", "key": "zen",
+  "keyEnv": "OPENCODE_API_KEY"}]}`, so a client can say why that provider's
+  models are missing. `key` is the provider's short key, which
+  [`kvit-coder auth login --provider`](#kvit-coder-auth) takes to sign in to
+  it. The `_meta` key is absent when every hosted provider has a key.
+- Choosing an offered model with `session/set_config_option` adds its row to
+  `~/.kvit-coder/models.yaml`, as ticking it in `:setup` and saving would, and
+  puts the session on it; the answer lists it among the rows. A model
+  models.dev does not describe is first sent one short test request, which
+  also finds the protocol it is served over, and when it does not answer the
+  request fails with the reason and nothing is added. The same id given as
+  `-m` to a `-p` turn adds the row the same way, and `kvit-coder auth status -m`
+  and `auth login -m` use the offered model's provider and key without adding
+  it.
+- What the providers serve is read from copies in `~/.kvit-coder/cache`: each
+  provider's `GET /models` answer in `<key>-models.json` (`go-models.json`)
+  beside the models.dev catalog, `models-dev.json`, each kept for a day. So
+  `session/new`, `session/resume` and `session/load` answer without waiting on
+  the network: with copies a day old they answer from them, and with none they
+  offer the rows alone. Either way the process then fetches the copies again in
+  the background, once, for the next session to offer; a process whose client
+  goes away gives a fetch still running up to 30 seconds to finish. A
+  `session/set_config_option` or `-m` naming an id the copies do not have
+  fetches them first when they are old or missing.
 - Each `session/prompt` is one turn, set up as a `-p` turn is. Its steps arrive
   as `session/update` notifications: the model's text and reasoning, each tool
   call with its kind, file and arguments, its result (with a diff when it
@@ -341,6 +396,32 @@ and writes its output into its tool result.
   and a reloaded session does not show it as something the person said.
   With the key the system prompt and the `Question` tool's description say
   that such a question is not asking permission; without it nothing changes.
+
+### kvit-coder auth
+
+`kvit-coder auth status [--json] [-config <path>] [-m <model> | --provider <key>]`
+says whether the provider of the model a turn would use accepts its key now.
+It sends one request that needs the key, `GET …/models`, and runs no turn. It
+exits 0 whether or not the key works; with `--json` it prints one object with
+the fields of `claude auth status --json` (`loggedIn`, `authMethod`,
+`provider`, `email`, `subscriptionType`, `loginExpiresAt`, `reason`) and
+`model`.
+
+`kvit-coder auth login [-config <path>] [-m <model> | --provider <key>]` asks
+for that provider's key, checks it with the same request, and saves it in
+`~/.kvit-coder/credentials.json` under the variable the model reads its key
+from, as kvit-coder-ui's `:keys` does. A key the provider refuses is not saved.
+At a terminal the key is read without being shown; otherwise one line is read
+from standard input.
+
+- `-m` names the model as `-m` does for a turn, an
+  [offered model](#kvit-coder-acp) included, whose row is not added.
+- `--provider` names a hosted provider by its short key, `go` (OpenCode Go)
+  or `zen` (OpenCode Zen), for a provider none of whose models is set up yet.
+  The key is checked against that provider and saved under its variable
+  (`OPENCODE_API_KEY`), no configuration file is needed, and `model` is empty.
+  Any other value, and `--provider` together with `-m`, is a usage error:
+  exit status 2 and the keys it takes on standard error.
 
 ### kvit-coder update
 
@@ -432,7 +513,9 @@ steps:
    (`GET /models`). For OpenCode it also fetches the
    [models.dev](https://models.dev) catalog, kept for a day in
    `~/.kvit-coder/cache/models-dev.json`, which says each model's protocol,
-   context size, effort levels and price.
+   context size, effort levels and price, and it keeps the list beside it
+   (`go-models.json`, `zen-models.json`), where
+   [`kvit-coder acp`](#kvit-coder-acp) reads what each provider offers.
 3. **Choosing.** The list shows those details beside each model. Space ticks
    models, Enter goes on, and typing filters the list.
 4. **Checking.** It shows the rows it will save, which can be changed first

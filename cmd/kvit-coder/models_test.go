@@ -26,7 +26,7 @@ func selectionTestConfig() *config.Config {
 // the effort in one flag; an explicit -e wins over the inline one.
 func TestResolveModelSelectionInlineEffort(t *testing.T) {
 	cfg := selectionTestConfig()
-	resolveModelSelection(cfg, "m3:xhigh", &stringFlag{}, "", "")
+	resolveModelSelection(cfg, "m3:xhigh", &stringFlag{}, "", "", nil)
 	if cfg.LLM.Model != "wire-qwen" || cfg.LLM.BaseURL != "http://local/v1" {
 		t.Fatalf("inline selection reached %+v, want qwen entry", cfg.LLM)
 	}
@@ -38,13 +38,13 @@ func TestResolveModelSelectionInlineEffort(t *testing.T) {
 	}
 
 	cfg = selectionTestConfig()
-	resolveModelSelection(cfg, "m1:xhigh", &stringFlag{set: true, val: "low"}, "", "")
+	resolveModelSelection(cfg, "m1:xhigh", &stringFlag{set: true, val: "low"}, "", "", nil)
 	if cfg.LLM.Model != "wire-go" || cfg.LLM.ReasoningEffort != "low" {
 		t.Fatalf("explicit effort lost to inline: %+v", cfg.LLM)
 	}
 
 	cfg = selectionTestConfig()
-	resolveModelSelection(cfg, "qwen", &stringFlag{}, "", "")
+	resolveModelSelection(cfg, "qwen", &stringFlag{}, "", "", nil)
 	if cfg.LLM.Model != "wire-qwen" || cfg.LLM.ReasoningEffort != "low" {
 		t.Fatalf("bare id did not take entry default: %+v", cfg.LLM)
 	}

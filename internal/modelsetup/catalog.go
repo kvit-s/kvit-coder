@@ -31,6 +31,9 @@ const CatalogTTL = 24 * time.Hour
 // catalogTimeout bounds one fetch. The file is about 5 MB.
 const catalogTimeout = 60 * time.Second
 
+// catalogFile is the catalog's name in the cache directory.
+const catalogFile = "models-dev.json"
+
 // Catalog is the part of models.dev kvit-coder-ui uses: the providers in
 // Providers, keyed by their models.dev id.
 type Catalog struct {
@@ -110,7 +113,7 @@ func (c *Catalog) ProviderNPM(providerID string) string {
 // either, the error is returned and :setup carries on without the catalog,
 // asking for what it would have said.
 func LoadCatalog(ctx context.Context, client *http.Client, dir string, now time.Time) (*Catalog, string, error) {
-	path := filepath.Join(dir, "models-dev.json")
+	path := filepath.Join(dir, catalogFile)
 	cached, cacheErr := readCatalogCache(path)
 	if cached != nil && now.Sub(cached.FetchedAt) < CatalogTTL && cached.covers(CatalogIDs()) {
 		return cached, "", nil
@@ -213,12 +216,5 @@ func writeCatalogCache(path string, c *Catalog) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return writeAtomic(path, data)
 }

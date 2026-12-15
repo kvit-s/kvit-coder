@@ -108,7 +108,7 @@ See `internal/session/session.go` for the authoritative version of this.
 | `internal/session` | 1,750 | The session directory above, and the context built from it after compaction (`LoadContext`) |
 | `internal/compaction` | 690 | Shortening the context as it nears the window: the tier formula, the rewrite and its record. See `docs/compaction.md` |
 | `internal/procs` | 510 | Background process registry |
-| `internal/modelsetup` | 1,000 | What kcu's `:setup` needs: known providers, the models.dev catalog, endpoint model lists, row building, the test request |
+| `internal/modelsetup` | 1,250 | What kcu's `:setup` needs: known providers, the models.dev catalog, endpoint model lists, row building, the test request. Also the copies of the catalog and the lists in `~/.kvit-coder/cache`, and the models each provider offers beside the rows, which `kvit-coder acp` lists (`offers.go`, `cache.go`) |
 | `internal/repl`, `internal/tui`, `internal/inbox`, `internal/stats`, `internal/workspace` | <350 each | |
 
 Tools are registered in `internal/tools/setup.go`. Adding one touches that file

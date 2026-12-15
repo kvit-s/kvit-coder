@@ -100,7 +100,22 @@ type acpAgent struct {
 	// watchers are the goroutines that watch sessions' background processes
 	// between prompts.
 	watchers sync.WaitGroup
+
+	// refreshCtx is what fetching the providers' model lists and the
+	// models.dev catalog in the background runs under (refreshInBackground). It
+	// outlives the connection by refreshGrace, so a client that only opened
+	// a session to read the model setting still leaves the copies fetched.
+	refreshCtx    context.Context
+	refreshCancel context.CancelFunc
+	// refreshStarted is set once a refresh has started in this process: one
+	// is enough, and one that failed is not tried again on every answer.
+	refreshStarted bool
+	refreshes      sync.WaitGroup
 }
+
+// refreshGrace is how long a refresh still running when the client goes away
+// is given to finish before it is stopped.
+var refreshGrace = 30 * time.Second
 
 func newACPAgent(opts acpOptions) *acpAgent {
 	if opts.Log == nil {
@@ -117,11 +132,32 @@ func (a *acpAgent) serve(ctx context.Context, in io.Reader, out io.Writer) error
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	a.serveCtx = ctx
+	a.mu.Lock()
+	a.refreshCtx, a.refreshCancel = context.WithCancel(context.WithoutCancel(ctx))
+	a.mu.Unlock()
 	a.conn = acp.NewConn(in, out, a)
 	err := a.conn.Serve(ctx)
 	cancel()
 	a.watchers.Wait()
+	a.finishRefresh()
 	return err
+}
+
+// finishRefresh waits up to refreshGrace for a refresh still running, then
+// stops it and waits for it to return.
+func (a *acpAgent) finishRefresh() {
+	done := make(chan struct{})
+	go func() {
+		a.refreshes.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(refreshGrace):
+		fmt.Fprintf(a.opts.Log, "kvit-coder acp: stopped fetching the model lists after %v\n", refreshGrace)
+	}
+	a.refreshCancel()
+	<-done
 }
 
 // acpSession is what the client has said about one session in this process.
@@ -139,6 +175,11 @@ type acpSession struct {
 	// effort is the effort chosen, nil for the entry's default.
 	model  string
 	effort *string
+	// written is set once the session's directory exists: from the start
+	// for a session reopened, at its first prompt for one made by
+	// session/new, so that a session opened only to read its settings
+	// leaves nothing in ~/.kvit-coder/sessions.
+	written bool
 
 	mu sync.Mutex
 	// cancel ends the running prompt; nil while none runs.
@@ -173,7 +214,7 @@ func (a *acpAgent) HandleRequest(ctx context.Context, method string, params json
 	case "session/close":
 		return a.closeSession(params)
 	case "session/set_config_option":
-		return a.setConfigOption(params)
+		return a.setConfigOption(ctx, params)
 	case "session/prompt":
 		return a.prompt(ctx, params)
 	case "_session/async_task/stop":
@@ -263,6 +304,11 @@ func (a *acpAgent) initialize(params json.RawMessage) (any, error) {
 			"title":   "kvit-coder",
 			"version": version,
 		},
+		// A session/new followed by no session/prompt writes nothing to
+		// disk, which a client relies on before opening a session only to
+		// read the model setting: older versions wrote a session at
+		// session/new.
+		"_meta": map[string]any{"sessionsWrittenAtFirstPrompt": true},
 	}, nil
 }
 
@@ -401,18 +447,16 @@ func (a *acpAgent) newSession(params json.RawMessage) (any, error) {
 	if _, err := p.servers(); err != nil {
 		return nil, err
 	}
+	// The session is only named here. Its directory is written at its first
+	// prompt (writeSession), so a client that opens a session to read its
+	// settings and goes away leaves nothing behind.
 	mgr, err := session.NewManager()
 	if err != nil {
 		return nil, err
 	}
 	name := mgr.GenerateSessionName()
-	sess, err := mgr.Open(name)
-	if err != nil {
-		return nil, err
-	}
-	sess.Meta().Workspace = filepath.Clean(p.Cwd)
-	if err := sess.SaveMeta(); err != nil {
-		return nil, err
+	for a.session(name) != nil || sessionDirExists(mgr, name) {
+		name = mgr.GenerateSessionName()
 	}
 	s, err := a.adopt(name, p)
 	if err != nil {
@@ -422,6 +466,41 @@ func (a *acpAgent) newSession(params json.RawMessage) (any, error) {
 		"sessionId":     s.id,
 		"configOptions": a.configOptions(s),
 	}, nil
+}
+
+func sessionDirExists(mgr *session.Manager, name string) bool {
+	_, err := os.Stat(filepath.Join(mgr.BaseDir(), name))
+	return err == nil || mgr.SessionExists(name)
+}
+
+// writeSession makes the directory of a session made by session/new, at its
+// first prompt, with the workspace the client gave, which is what
+// session/list goes by.
+func (a *acpAgent) writeSession(s *acpSession) error {
+	s.mu.Lock()
+	written, cwd := s.written, s.cwd
+	s.mu.Unlock()
+	if written {
+		return nil
+	}
+	mgr, err := session.NewManager()
+	if err != nil {
+		return err
+	}
+	sess, err := mgr.Open(s.id)
+	if err != nil {
+		return err
+	}
+	if sess.Meta().Workspace == "" {
+		sess.Meta().Workspace = cwd
+		if err := sess.SaveMeta(); err != nil {
+			return err
+		}
+	}
+	s.mu.Lock()
+	s.written = true
+	s.mu.Unlock()
+	return nil
 }
 
 func (a *acpAgent) reopenSession(ctx context.Context, params json.RawMessage, replay bool) (any, error) {
@@ -440,6 +519,9 @@ func (a *acpAgent) reopenSession(ctx context.Context, params json.RawMessage, re
 	if err != nil {
 		return nil, err
 	}
+	s.mu.Lock()
+	s.written = true
+	s.mu.Unlock()
 	if replay {
 		sess, err := mgr.Open(p.SessionID)
 		if err != nil {
@@ -525,6 +607,12 @@ func (a *acpAgent) stopTask(params json.RawMessage) (any, error) {
 	s := a.session(p.SessionID)
 	if s == nil {
 		return nil, acp.Errorf(acp.CodeInvalidParams, "no session %q in this process", p.SessionID)
+	}
+	s.mu.Lock()
+	written := s.written
+	s.mu.Unlock()
+	if !written {
+		return nil, acp.Errorf(acp.CodeInvalidParams, "session %q has run nothing, so it has no background process %q", s.id, p.AsyncTaskID)
 	}
 	registry, _, err := sessionProcesses(s.id)
 	if err != nil {
@@ -677,17 +765,43 @@ type acpConfigValue struct {
 	Value       string `json:"value"`
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
+	// Meta is a model choice's effort levels, so a client can show them
+	// without choosing the model first.
+	Meta *acpChoiceMeta `json:"_meta,omitempty"`
+}
+
+// acpChoiceMeta is the _meta of a model choice: its effort levels, as the
+// effort setting would offer them once the model is chosen, and the one it
+// starts on. Absent for a model without effort levels.
+type acpChoiceMeta struct {
+	Efforts       []acpConfigValue `json:"efforts"`
+	DefaultEffort string           `json:"defaultEffort,omitempty"`
+}
+
+// acpConfigGroup is a group of choices (SessionConfigSelectGroup).
+type acpConfigGroup struct {
+	Group   string           `json:"group"`
+	Name    string           `json:"name"`
+	Options []acpConfigValue `json:"options"`
 }
 
 type acpConfigOption struct {
-	ID           string           `json:"id"`
-	Name         string           `json:"name"`
-	Description  string           `json:"description,omitempty"`
-	Category     string           `json:"category,omitempty"`
-	Type         string           `json:"type"`
-	CurrentValue string           `json:"currentValue"`
-	Options      []acpConfigValue `json:"options"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Description  string `json:"description,omitempty"`
+	Category     string `json:"category,omitempty"`
+	Type         string `json:"type"`
+	CurrentValue string `json:"currentValue"`
+	// Options is []acpConfigValue, or []acpConfigGroup for a model setting
+	// that offers models from providers as well as the rows.
+	Options any            `json:"options"`
+	Meta    map[string]any `json:"_meta,omitempty"`
 }
+
+// rowsGroup is the group id of the model rows the configuration has, when
+// the model setting is given in groups; each provider's group has the
+// provider's key ("go", "zen") as its id.
+const rowsGroup = "rows"
 
 func modelID(entry config.ModelEntry, index int) string {
 	if entry.ID != "" {
@@ -714,35 +828,27 @@ func (s *acpSession) chosenEntry(cfg *config.Config) (config.ModelEntry, int) {
 }
 
 // configOptions are the session's two settings: the model, from the config's
-// catalogue, and the reasoning effort, for a model that takes one.
+// catalogue and from what the hosted providers with a key offer, and the
+// reasoning effort, for a model that takes one.
 func (a *acpAgent) configOptions(s *acpSession) []acpConfigOption {
 	cfg, err := a.loadConfig()
 	if err != nil {
 		return []acpConfigOption{}
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	list := cfg.ModelList()
 	entry, idx := s.chosenEntry(cfg)
-	model := acpConfigOption{
-		ID:           "model",
-		Name:         "Model",
-		Category:     "model",
-		Type:         "select",
-		CurrentValue: modelID(entry, idx),
+	var chosenEffort *string
+	if s.effort != nil {
+		v := *s.effort
+		chosenEffort = &v
 	}
-	for i, e := range list {
-		name := e.Name
-		if name == "" {
-			name = e.Model
-		}
-		model.Options = append(model.Options, acpConfigValue{Value: modelID(e, i), Name: name})
-	}
-	options := []acpConfigOption{model}
+	s.mu.Unlock()
+
+	options := []acpConfigOption{a.modelOption(cfg, modelID(entry, idx))}
 	if menu := cfg.EffortOptions(entry); len(menu) > 0 {
 		current := cfg.DefaultEffort(entry)
-		if s.effort != nil {
-			current = *s.effort
+		if chosenEffort != nil {
+			current = *chosenEffort
 		}
 		effort := acpConfigOption{
 			ID:           "effort",
@@ -751,15 +857,101 @@ func (a *acpAgent) configOptions(s *acpSession) []acpConfigOption {
 			Type:         "select",
 			CurrentValue: current,
 		}
+		var values []acpConfigValue
 		for _, o := range menu {
-			effort.Options = append(effort.Options, acpConfigValue{Value: o.Value, Name: o.Display()})
+			values = append(values, acpConfigValue{Value: o.Value, Name: o.Display()})
 		}
+		effort.Options = values
 		options = append(options, effort)
 	}
 	return options
 }
 
-func (a *acpAgent) setConfigOption(params json.RawMessage) (any, error) {
+// modelOption is the model setting. Its choices are the rows, and after them
+// the models each hosted provider with a key serves and no row sends to it,
+// in a group per provider; with no such model there are no groups, and the
+// rows are the choices as they are. What the providers serve is read from
+// the copies in ~/.kvit-coder/cache, and copies a day old or missing are
+// fetched in the background for the next answer.
+func (a *acpAgent) modelOption(cfg *config.Config, current string) acpConfigOption {
+	model := acpConfigOption{
+		ID:           "model",
+		Name:         "Model",
+		Category:     "model",
+		Type:         "select",
+		CurrentValue: current,
+	}
+	var rows []acpConfigValue
+	for i, e := range cfg.ModelList() {
+		name := e.Name
+		if name == "" {
+			name = e.Model
+		}
+		rows = append(rows, acpConfigValue{Value: modelID(e, i), Name: name, Meta: effortMeta(cfg, e)})
+	}
+
+	src := readOfferSources(time.Now())
+	if src.stale() {
+		a.refreshInBackground(cfg, src)
+	}
+	offers := src.offers(cfg)
+	if len(offers) == 0 {
+		model.Options = rows
+	} else {
+		groups := []acpConfigGroup{{Group: rowsGroup, Name: "Your models", Options: rows}}
+		for _, g := range offers {
+			group := acpConfigGroup{Group: g.Provider.Key, Name: g.Provider.Name}
+			for _, o := range g.Offers {
+				group.Options = append(group.Options, acpConfigValue{Value: o.Row.ID, Name: o.Row.Name, Meta: effortMeta(cfg, o.Row)})
+			}
+			groups = append(groups, group)
+		}
+		model.Options = groups
+	}
+	if len(src.keyless) > 0 {
+		var without []map[string]string
+		for _, p := range src.keyless {
+			// key is what `kvit-coder auth login --provider` takes.
+			without = append(without, map[string]string{"name": p.Name, "key": p.Key, "keyEnv": p.KeyEnv})
+		}
+		model.Meta = map[string]any{"providersWithoutKey": without}
+	}
+	return model
+}
+
+// effortMeta is a model choice's effort levels, nil for a model without.
+func effortMeta(cfg *config.Config, e config.ModelEntry) *acpChoiceMeta {
+	menu := cfg.EffortOptions(e)
+	if len(menu) == 0 {
+		return nil
+	}
+	m := &acpChoiceMeta{DefaultEffort: cfg.DefaultEffort(e)}
+	for _, o := range menu {
+		m.Efforts = append(m.Efforts, acpConfigValue{Value: o.Value, Name: o.Display()})
+	}
+	return m
+}
+
+// refreshInBackground fetches the providers' model lists and the catalog
+// that are out of date or missing, once per process, without the answer
+// waiting for it.
+func (a *acpAgent) refreshInBackground(cfg *config.Config, src offerSources) {
+	a.mu.Lock()
+	if a.refreshStarted || a.refreshCtx == nil {
+		a.mu.Unlock()
+		return
+	}
+	a.refreshStarted = true
+	ctx := a.refreshCtx
+	a.refreshes.Add(1)
+	a.mu.Unlock()
+	go func() {
+		defer a.refreshes.Done()
+		src.refresh(ctx, cfg, a.opts.Log)
+	}()
+}
+
+func (a *acpAgent) setConfigOption(ctx context.Context, params json.RawMessage) (any, error) {
 	var p struct {
 		SessionID string `json:"sessionId"`
 		ConfigID  string `json:"configId"`
@@ -776,7 +968,6 @@ func (a *acpAgent) setConfigOption(params json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
 	switch p.ConfigID {
 	case "model":
 		found := false
@@ -786,12 +977,24 @@ func (a *acpAgent) setConfigOption(params json.RawMessage) (any, error) {
 			}
 		}
 		if !found {
-			s.mu.Unlock()
-			return nil, acp.Errorf(acp.CodeInvalidParams, "no model %q in the config", p.Value)
+			// A model a provider offers gets its row now, as :setup would
+			// save it, which may take a test request.
+			o, ok := findOffer(ctx, cfg, p.Value, a.opts.Log)
+			if !ok {
+				return nil, acp.Errorf(acp.CodeInvalidParams, "no model %q in the config or offered by a provider with a key", p.Value)
+			}
+			row, err := addOffer(ctx, cfg, o)
+			if err != nil {
+				return nil, err
+			}
+			p.Value = row.ID
 		}
+		s.mu.Lock()
 		// A new model starts on its own default effort.
 		s.model, s.effort = p.Value, nil
+		s.mu.Unlock()
 	case "effort":
+		s.mu.Lock()
 		entry, _ := s.chosenEntry(cfg)
 		value, err := cfg.ResolveEffort(entry, p.Value)
 		if err != nil {
@@ -799,11 +1002,10 @@ func (a *acpAgent) setConfigOption(params json.RawMessage) (any, error) {
 			return nil, acp.Errorf(acp.CodeInvalidParams, "%v", err)
 		}
 		s.effort = &value
-	default:
 		s.mu.Unlock()
+	default:
 		return nil, acp.Errorf(acp.CodeInvalidParams, "no setting %q", p.ConfigID)
 	}
-	s.mu.Unlock()
 	return map[string]any{"configOptions": a.configOptions(s)}, nil
 }
 
@@ -998,6 +1200,9 @@ func (a *acpAgent) prompt(ctx context.Context, params json.RawMessage) (any, err
 	defer a.turnMu.Unlock()
 	if ctx.Err() != nil {
 		return map[string]any{"stopReason": "cancelled"}, nil
+	}
+	if err := a.writeSession(s); err != nil {
+		return nil, err
 	}
 	result, err := a.runPrompt(ctx, s, text, images)
 	a.watchTasks(s)

@@ -31,7 +31,13 @@ func (s *stringFlag) Set(v string) error {
 // the same config. `llm:` stays the source of the non-endpoint settings.
 // Unknown models or efforts fail on stderr with a non-zero exit and the same
 // offered-list error the UI prints.
-func resolveModelSelection(cfg *config.Config, modelRef string, effort *stringFlag, apiBackend, baseURL string) {
+//
+// offered, when not nil, is asked about a model no row has before that
+// error: it gives the row of a model a hosted provider offers under that id,
+// already saved to models.yaml and added to cfg (offeredModel), and ok false
+// when no provider offers it.
+func resolveModelSelection(cfg *config.Config, modelRef string, effort *stringFlag, apiBackend, baseURL string,
+	offered func(ref string) (entry config.ModelEntry, ok bool, err error)) {
 	// A -m/--model value may carry an inline ":effort" ("m3:xhigh",
 	// "qwen-local:low"); an explicit --effort wins over it.
 	inlineEffort := ""
@@ -53,6 +59,14 @@ func resolveModelSelection(cfg *config.Config, modelRef string, effort *stringFl
 	}
 	if modelRef != "" {
 		entry, _, err := cfg.ResolveModel(modelRef)
+		if err != nil && offered != nil {
+			if e, ok, oerr := offered(modelRef); ok {
+				if oerr != nil {
+					log.Fatalf("Failed to select model: %v", oerr)
+				}
+				entry, err = e, nil
+			}
+		}
 		if err != nil {
 			if len(cfg.Models) > 0 {
 				log.Fatalf("Failed to select model: %v", err)
