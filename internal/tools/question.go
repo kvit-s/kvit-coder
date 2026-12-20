@@ -72,6 +72,11 @@ func (t *QuestionTool) askNextNote() string {
 		"four next steps and one that stops there, is not asking permission: ask it."
 }
 
+// JSONSchema requires every field, at each level. Models leave out or misname
+// the fields a schema calls optional: with options optional, muse-ember-1.1
+// sent them under invented names ("options kernpes") and the person was shown
+// a question with nothing to pick. Check and Call still accept a call that
+// leaves a field out, because a question with words is worth showing anyway.
 func (t *QuestionTool) JSONSchema() map[string]any {
 	return map[string]any{
 		"type": "object",
@@ -92,22 +97,22 @@ func (t *QuestionTool) JSONSchema() map[string]any {
 						},
 						"options": map[string]any{
 							"type":        "array",
-							"description": "The choices you see. Enumerating them is what makes the question answerable; a question with no options is usually one that has not been thought through. A free-text answer is always possible regardless.",
+							"description": "The choices you see. Enumerating them is what makes the question answerable; a question with no options is usually one that has not been thought through. The list is empty only for a question that takes nothing but the person's own words. A free-text answer is always possible regardless.",
 							"items": map[string]any{
 								"type": "object",
 								"properties": map[string]any{
 									"label":       map[string]any{"type": "string", "description": "The choice, in a few words."},
-									"description": map[string]any{"type": "string", "description": "What choosing it means."},
+									"description": map[string]any{"type": "string", "description": "One short sentence shown under the label, saying what the label leaves out: what choosing it means or leads to."},
 								},
-								"required": []string{"label"},
+								"required": []string{"label", "description"},
 							},
 						},
 						"multi": map[string]any{
 							"type":        "boolean",
-							"description": "True when more than one option may be chosen.",
+							"description": "True when more than one option may be chosen, false when only one may.",
 						},
 					},
-					"required": []string{"question"},
+					"required": []string{"question", "header", "options", "multi"},
 				},
 			},
 		},
@@ -124,7 +129,8 @@ func (t *QuestionTool) PromptSection() string {
 Question({"questions": [{"question": "Reuse the existing retry wrapper, or write a new one?",
   "header": "retry strategy",
   "options": [{"label": "Reuse internal/http.Retry", "description": "same backoff, already tested"},
-              {"label": "New wrapper in this package", "description": "no shared state"}]}]})
+              {"label": "New wrapper in this package", "description": "no shared state"}],
+  "multi": false}]})
 
 The call blocks until it is answered, and the answer comes back as the tool
 result. Put every question you have in one call. Ask when the answer changes

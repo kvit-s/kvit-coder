@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -294,6 +295,64 @@ func TestCheckRejectsAnEmptyCall(t *testing.T) {
 	}
 	if err := tool.Check(context.Background(), json.RawMessage(`{"questions":[{"question":"  "}]}`)); err == nil {
 		t.Error("a question with no text was accepted")
+	}
+}
+
+// TestSchemaRequiresEveryField: models leave out or misname the fields a
+// schema calls optional, and the person is then shown a question with nothing
+// to pick, so every property is required at each level.
+func TestSchemaRequiresEveryField(t *testing.T) {
+	tool, _, _ := questionTestTool(t, 0, true)
+
+	objects := 0
+	var walk func(path string, schema map[string]any)
+	walk = func(path string, schema map[string]any) {
+		if items, ok := schema["items"].(map[string]any); ok {
+			walk(path+"[]", items)
+		}
+		properties, ok := schema["properties"].(map[string]any)
+		if !ok {
+			return
+		}
+		objects++
+		required, _ := schema["required"].([]string)
+		for name, property := range properties {
+			if !slices.Contains(required, name) {
+				t.Errorf("%s.%s is not required", path, name)
+			}
+			walk(path+"."+name, property.(map[string]any))
+		}
+		for _, name := range required {
+			if _, ok := properties[name]; !ok {
+				t.Errorf("%s requires %q, which it does not define", path, name)
+			}
+		}
+	}
+	walk("args", tool.JSONSchema())
+
+	// The call, a question and an option.
+	if objects != 3 {
+		t.Errorf("checked %d levels of the schema, want 3", objects)
+	}
+}
+
+// TestCallWithFieldsLeftOutIsStillAsked: the schema is for the model; a
+// question with words is put to the person whatever else the call lacks.
+func TestCallWithFieldsLeftOutIsStillAsked(t *testing.T) {
+	for _, args := range []string{
+		`{"questions":[{"question":"Which one?"}]}`,
+		`{"questions":[{"question":"Which one?","options":[{"label":"This"}]}]}`,
+	} {
+		tool, _, out := questionTestTool(t, 0, false)
+		if err := tool.Check(context.Background(), json.RawMessage(args)); err != nil {
+			t.Errorf("%s was refused: %v", args, err)
+		}
+		if _, err := tool.Call(context.Background(), json.RawMessage(args)); err != nil {
+			t.Errorf("%s failed: %v", args, err)
+		}
+		if !strings.Contains(out.String(), "Which one?") {
+			t.Errorf("%s was not shown:\n%s", args, out.String())
+		}
 	}
 }
 
