@@ -105,15 +105,15 @@ func TestSearchCallWithFunctionCallPattern(t *testing.T) {
 // now ends at a zero byte (rg --null, grep -Z). The lines below are the
 // shape ripgrep printed on Windows, with that byte.
 func TestParseSearchOutputWindowsPaths(t *testing.T) {
-	out := "C:\\Users\\sk\\work\\notes.md\x001-Quarterly report\n" +
-		"C:\\Users\\sk\\work\\notes.md\x002:revenue grew.\n" +
-		"C:\\Users\\sk\\work\\notes.md\x003-costs: flat\n"
+	out := "C:\\Users\\me\\work\\notes.md\x001-Quarterly report\n" +
+		"C:\\Users\\me\\work\\notes.md\x002:revenue grew.\n" +
+		"C:\\Users\\me\\work\\notes.md\x003-costs: flat\n"
 	got := parseSearchOutput(out, 1)
 	if len(got) != 1 {
 		t.Fatalf("want 1 match, got %d: %+v", len(got), got)
 	}
 	m := got[0]
-	if m.File != `C:\Users\sk\work\notes.md` || m.Line != 2 || m.Match != "revenue grew." {
+	if m.File != `C:\Users\me\work\notes.md` || m.Line != 2 || m.Match != "revenue grew." {
 		t.Errorf("wrong match: %+v", m)
 	}
 	if len(m.Before) != 1 || m.Before[0] != "Quarterly report" {

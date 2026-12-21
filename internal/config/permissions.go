@@ -105,8 +105,8 @@ func (c *Config) CheckPathPermission(path string, accessType AccessType) (Permis
 }
 
 // pathWithin reports whether child is parent itself or sits underneath it.
-// A plain string prefix test is not enough: it makes /home/sk/notes look like
-// it is inside /home/sk/note, so a directory named as a prefix of an allowed or
+// A plain string prefix test is not enough: it makes /home/me/notes look like
+// it is inside /home/me/note, so a directory named as a prefix of an allowed or
 // denied one inherits that directory's permissions.
 func pathWithin(parent, child string) bool {
 	parent = filepath.Clean(parent)
