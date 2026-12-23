@@ -109,6 +109,8 @@ type Registry struct {
 	mu sync.Mutex
 	// seq makes ids short and readable within a session rather than random.
 	seq int
+	// hidden names the variables a command is started without; see HideEnv.
+	hidden []string
 }
 
 // New opens the registry over a session's proc directory.
@@ -121,6 +123,10 @@ func New(dir string) (*Registry, error) {
 	}
 	return &Registry{dir: dir}, nil
 }
+
+// HideEnv names environment variables that commands started from now on do
+// not get, such as the ones that hold API keys.
+func (r *Registry) HideEnv(names []string) { r.hidden = names }
 
 // Dir is the directory the registry keeps its records in.
 func (r *Registry) Dir() string { return r.dir }
@@ -284,7 +290,8 @@ func (r *Registry) start(command, cwd, name string, every int, report, until str
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	cmd.Stdin = nil
-	cmd.Env = procutil.ShellEnv(shell, append(os.Environ(), "KVIT_EXIT_FILE="+r.exitPath(id)))
+	env := procutil.WithoutEnv(os.Environ(), r.hidden)
+	cmd.Env = procutil.ShellEnv(shell, append(env, "KVIT_EXIT_FILE="+r.exitPath(id)))
 	// Detach detaches the process into its own session (Setsid on unix,
 	// CREATE_NEW_PROCESS_GROUP on Windows), so it neither dies with the
 	// turn nor receives the terminal's ctrl-c, and killing it takes

@@ -564,12 +564,19 @@ type chatWireRequest struct {
 	Tools              []ToolSpec        `json:"tools,omitempty"`
 	ToolChoice         string            `json:"tool_choice,omitempty"`
 	Stream             bool              `json:"stream,omitempty"`
+	StreamOptions      map[string]bool   `json:"stream_options,omitempty"`
 	ChatTemplateKwargs map[string]any    `json:"chat_template_kwargs,omitempty"`
 	ReasoningEffort    string            `json:"reasoning_effort,omitempty"`
 }
 
 func toChatWireRequest(req ChatRequest) chatWireRequest {
+	// A streamed reply leaves its token counts out unless asked for them.
+	var options map[string]bool
+	if req.Stream {
+		options = map[string]bool{"include_usage": true}
+	}
 	return chatWireRequest{
+		StreamOptions:      options,
 		Model:              req.Model,
 		Messages:           toChatWireMessages(req.Messages),
 		Temperature:        req.Temperature,

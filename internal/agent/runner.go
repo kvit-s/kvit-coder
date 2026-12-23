@@ -83,8 +83,8 @@ type RunConfig struct {
 	QuietMode bool
 	// Compaction says where Messages stand in the session's conversation, so
 	// the loop can compact them when they near the window. Nil turns
-	// compaction off for the run, which is what a benchmark or a subagent,
-	// with no session to record it in, gets.
+	// compaction off for the run, which is what a subagent, with no session to
+	// record it in, gets.
 	Compaction *CompactionStart
 }
 
@@ -95,7 +95,7 @@ type RunResult struct {
 	Cancelled     bool
 	// TimedOut is set when the loop stopped because the context passed to Run
 	// hit its deadline, as opposed to being cancelled by the user. Callers that
-	// impose a time budget (the thinkbench executor) use it to report the
+	// impose a time budget use it to report the
 	// budget rather than the bare "context deadline exceeded".
 	TimedOut bool
 	// BudgetExhausted is set when the loop ran out of iterations
@@ -559,8 +559,7 @@ func (r *Runner) PlanUsage(ctx context.Context) ([]llm.PlanWindow, error) {
 }
 
 // SetPersist installs the hooks that record what the loop produces and what it
-// takes back. Passing nil for both turns recording off, which is what a
-// benchmark run wants.
+// takes back. Passing nil for both turns recording off.
 func (r *Runner) SetPersist(persist func([]llm.Message) error, rollback func(int) error) {
 	r.persist = persist
 	r.rollback = rollback

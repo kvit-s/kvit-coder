@@ -295,6 +295,57 @@ func TestHeadlessRunChoosesItsProjectInstructions(t *testing.T) {
 	}
 }
 
+// A headless run in a project with only an AGENTS.md follows that file, and
+// --no-project-instructions leaves it out like any other.
+func TestHeadlessRunReadsAgentsMD(t *testing.T) {
+	f := newACPFixture(t, "")
+	f.write(t, "AGENTS.md", "shared agent instructions\n")
+
+	for _, c := range []struct {
+		args []string
+		want bool
+	}{
+		{nil, true},
+		{[]string{"--no-project-instructions"}, false},
+	} {
+		f.endpoint.script(textReply("Done."))
+		before := f.endpoint.requestCount()
+		run := runHeadless(t, f, append(c.args, "-p", "Say done.")...)
+		if run.code != 0 {
+			t.Fatalf("%v: exit status %d\n%s", c.args, run.code, run.stderr)
+		}
+		first := f.endpoint.lastUserText(before)
+		if got := strings.Contains(first, "shared agent instructions"); got != c.want {
+			t.Errorf("%v: AGENTS.md in the prompt = %v, want %v: %q", c.args, got, c.want, first)
+		}
+	}
+}
+
+// A headless run sends the file its CLAUDE.md points to, and says which one it
+// left out, under --yolo as well.
+func TestHeadlessRunFollowsInstructionReferences(t *testing.T) {
+	f := newACPFixture(t, "")
+	f.write(t, "CLAUDE.md", "@AGENTS.md\n@../outside.md\n")
+	f.write(t, "AGENTS.md", "shared agent instructions\n")
+	f.write(t, "../outside.md", "private text\n")
+
+	f.endpoint.script(textReply("Done."))
+	run := runHeadless(t, f, "--yolo", "-p", "Say done.")
+	if run.code != 0 {
+		t.Fatalf("exit status %d\n%s", run.code, run.stderr)
+	}
+	first := f.endpoint.lastUserText(0)
+	if !strings.Contains(first, "shared agent instructions") || !strings.HasSuffix(first, "Say done.") {
+		t.Errorf("the prompt does not have AGENTS.md before the request: %q", first)
+	}
+	if strings.Contains(first, "private text") {
+		t.Errorf("the prompt has a file from outside the project: %q", first)
+	}
+	if !strings.Contains(run.stderr, "@../outside.md in CLAUDE.md was not loaded") {
+		t.Errorf("nothing said the file was left out:\n%s", run.stderr)
+	}
+}
+
 // systemText is the system message of the n-th request.
 func (e *scriptedEndpoint) systemText(n int) string {
 	e.mu.Lock()

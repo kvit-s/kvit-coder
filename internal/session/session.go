@@ -179,18 +179,6 @@ type Session struct {
 	meta Meta
 }
 
-// Open opens or creates the named session under the default sessions
-// directory, migrating a session left over from when a session was a single
-// flat file, and following succeeded_by to the session that succeeded this
-// one.
-func Open(name string) (*Session, error) {
-	m, err := NewManager()
-	if err != nil {
-		return nil, err
-	}
-	return m.Open(name)
-}
-
 // Open opens or creates the named session under this manager's directory.
 func (m *Manager) Open(name string) (*Session, error) {
 	if name == "" {
@@ -221,9 +209,8 @@ func (m *Manager) Open(name string) (*Session, error) {
 	return nil, fmt.Errorf("session %q: succeeded_by chain is too long", name)
 }
 
-// OpenDir opens or creates a session at an explicit directory. The benchmark
-// harnesses use it to give a run an ephemeral session under its own working
-// directory, so the same code path serves them and a named session alike.
+// OpenDir opens or creates a session at an explicit directory. Manager.Open
+// uses it for a named session, and tests use it for one of their own.
 func OpenDir(dir string) (*Session, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {

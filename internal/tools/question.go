@@ -315,8 +315,8 @@ func (t *QuestionTool) ask(ctx context.Context, box *inbox.Inbox, spec questionS
 
 	// With a person at the terminal, wait as long as it takes: a timeout
 	// firing while you are away is worse than waiting. With no terminal, wait
-	// tools.question.timeout — zero by default, so a scripted or benchmark run
-	// falls back at once rather than hanging.
+	// tools.question.timeout — zero by default, so a scripted run falls back
+	// at once rather than hanging.
 	var wait time.Duration
 	if !t.interactive() {
 		wait = time.Duration(t.cfg.Tools.Question.Timeout) * time.Second

@@ -30,7 +30,8 @@ llm:
   #
   #context: 131072
 
-  request_timeout: 600     # seconds for one request before it is retried
+  request_timeout: 600     # seconds without anything from the endpoint before a request is retried
+  #stream: true            # replies as they are written; unset: https endpoints yes, http ones no
 
   # Extra request headers, sent with every model. OpenCode wants these two: it
   # asks a client to name itself, and rejects a request without a session id.

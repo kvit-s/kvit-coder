@@ -83,8 +83,8 @@ type Inbox struct {
 }
 
 // New creates an inbox backed by dir, which is a session's inbox directory. A
-// empty dir gives an inbox with no directory half, which is what a test or a
-// benchmark run wants.
+// empty dir gives an inbox with no directory half, which is what a test
+// wants.
 func New(dir string) *Inbox {
 	return &Inbox{dir: dir, signal: make(chan struct{}, 1)}
 }

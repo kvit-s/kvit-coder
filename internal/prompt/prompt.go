@@ -47,16 +47,6 @@ func NewGenerator(registry RegistryInterface, cfg *config.Config) (*Generator, e
 	return g, nil
 }
 
-// NewGeneratorWithEngine creates a prompt generator with a specific template engine.
-// Useful for testing or when the engine is already initialized.
-func NewGeneratorWithEngine(registry RegistryInterface, cfg *config.Config, engine *TemplateEngine) *Generator {
-	return &Generator{
-		registry: registry,
-		cfg:      cfg,
-		engine:   engine,
-	}
-}
-
 // GenerateSystemPrompt builds the complete system prompt.
 // Returns an error if templates are enabled but fail to render.
 func (g *Generator) GenerateSystemPrompt() (string, error) {

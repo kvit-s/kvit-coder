@@ -28,8 +28,7 @@ type Approvals interface {
 	Approve(tool string) error
 }
 
-// memoryApprovals is the fallback when there is no session to write to, such
-// as a benchmark run. It lasts as long as the process, which is one turn.
+// memoryApprovals is the fallback when there is no session to write to. It lasts as long as the process, which is one turn.
 type memoryApprovals struct {
 	mu       sync.Mutex
 	approved map[string]bool

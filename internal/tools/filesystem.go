@@ -231,23 +231,6 @@ func CheckPendingEditBlockWithState(toolName string, state PendingEditState, cfg
 	return SemanticError(formatBlocked(""))
 }
 
-// CheckPendingEditBlockWithConfig is the legacy version that uses RAM state.
-// Deprecated: Use CheckPendingEditBlockWithState with history-derived state instead.
-func CheckPendingEditBlockWithConfig(toolName string, args json.RawMessage, blockCount int, cfg *config.Config, toolCtx *ToolContext) *ToolError {
-	pendingPath := toolCtx.GetPendingEditPath()
-	if pendingPath == "" {
-		return nil // No pending edit, allow all tools
-	}
-
-	// Convert to state-based call
-	state := PendingEditState{
-		HasPending:             true,
-		PendingPath:            pendingPath,
-		BlockCountSincePending: blockCount,
-	}
-	return CheckPendingEditBlockWithState(toolName, state, cfg, toolCtx)
-}
-
 // GetMaxIgnoreCount returns the maximum ignore count from config or default
 func GetMaxIgnoreCount(cfg *config.Config) int {
 	if cfg != nil && cfg.Tools.Edit.PendingConfirmRetries > 0 {

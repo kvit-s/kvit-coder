@@ -39,7 +39,7 @@ const (
 	EndBudget Ending = "budget"
 	// EndCancelled: the person or the caller stopped the turn.
 	EndCancelled Ending = "cancelled"
-	// EndTimedOut: the run's own time budget expired (benchmarks).
+	// EndTimedOut: the run's own time budget expired.
 	EndTimedOut Ending = "timed-out"
 	// EndFailed: a model call failed, or the endpoint sent nothing usable.
 	EndFailed Ending = "failed"

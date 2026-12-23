@@ -13,18 +13,40 @@ import (
 
 // ProjectInstructions is a project-local instruction file loaded at startup.
 type ProjectInstructions struct {
-	Path    string
+	Path string
+	// Content is the file's text, followed by that of the files it refers to.
 	Content string
+	// Referenced are the files whose text Content includes besides Path's own.
+	Referenced []string
+	// Skipped says, one line each, which files it refers to were left out.
+	Skipped []string
 }
 
-// LoadProjectInstructions loads the configured project instruction file.
-// Missing or empty files are treated as absent.
+// LoadProjectInstructions loads the project instruction file: the configured
+// one, or CLAUDE.md or else AGENTS.md in launchDir when none is configured.
+// Missing or empty files are treated as absent. The files it refers to as @path
+// are loaded with it (instruction_refs.go).
 func LoadProjectInstructions(cfg *config.Config, launchDir string) (*ProjectInstructions, error) {
 	if cfg == nil || !cfg.Agent.ProjectInstructions.IsEnabled() {
 		return nil, nil
 	}
+	for _, path := range cfg.Agent.ProjectInstructions.Paths() {
+		instructions, err := readProjectInstructions(path, launchDir)
+		if err != nil {
+			return nil, err
+		}
+		if instructions != nil {
+			instructions.addReferencedFiles(cfg)
+			return instructions, nil
+		}
+	}
+	return nil, nil
+}
 
-	path, err := resolveProjectInstructionsPath(cfg.Agent.ProjectInstructions.PathOrDefault(), launchDir)
+// readProjectInstructions reads one file, and returns nil when it is missing
+// or empty.
+func readProjectInstructions(path, launchDir string) (*ProjectInstructions, error) {
+	path, err := resolveProjectInstructionsPath(path, launchDir)
 	if err != nil {
 		return nil, err
 	}

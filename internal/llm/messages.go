@@ -26,11 +26,10 @@ const anthropicThinkingID = "anthropic-thinking"
 const anthropicRedactedID = "anthropic-redacted"
 
 func (c *Client) chatViaMessages(ctx context.Context, req ChatRequest) (*ChatResponse, error) {
-	body, err := c.messagesRequestBody(req)
-	if err != nil {
-		return nil, fmt.Errorf("marshal request: %w", err)
-	}
-	respBody, _, err := c.postJSON(ctx, "/v1/messages", body)
+	respBody, _, err := c.send(ctx, "/v1/messages", func(stream bool) (*requestBody, error) {
+		req.Stream = stream
+		return c.messagesRequestBody(req)
+	}, func() streamedReply { return &messagesStream{} })
 	if err != nil {
 		return nil, err
 	}
@@ -101,18 +100,21 @@ type messagesImage struct {
 	Data      string `json:"data"`
 }
 
+// messagesPart is one block of a reply.
+type messagesPart struct {
+	Type      string          `json:"type"`
+	Text      string          `json:"text"`
+	Thinking  string          `json:"thinking"`
+	Signature string          `json:"signature"`
+	Data      string          `json:"data"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Input     json.RawMessage `json:"input,omitempty"`
+}
+
 type messagesResponse struct {
-	Content []struct {
-		Type      string          `json:"type"`
-		Text      string          `json:"text"`
-		Thinking  string          `json:"thinking"`
-		Signature string          `json:"signature"`
-		Data      string          `json:"data"`
-		ID        string          `json:"id"`
-		Name      string          `json:"name"`
-		Input     json.RawMessage `json:"input"`
-	} `json:"content"`
-	StopReason string `json:"stop_reason"`
+	Content    []messagesPart `json:"content"`
+	StopReason string         `json:"stop_reason"`
 	Usage      struct {
 		InputTokens  int `json:"input_tokens"`
 		OutputTokens int `json:"output_tokens"`
@@ -145,7 +147,7 @@ func (c *Client) buildMessagesRequest(req ChatRequest) messagesRequest {
 		System:    systemText(req.Messages),
 		Messages:  messagesHistory(req.Messages),
 		Tools:     messagesTools(req.Tools),
-		Stream:    false,
+		Stream:    req.Stream,
 	}
 	if choice := messagesToolChoice(req.ToolChoice, len(out.Tools) > 0); choice != nil {
 		out.ToolChoice = choice

@@ -40,19 +40,6 @@ const (
 	SavedToolsName = "tools.yaml"
 )
 
-// LoadOptions changes what Load reads besides the config file itself.
-type LoadOptions struct {
-	// SkipSavedModels leaves out the rows in ~/.kvit-coder/models.yaml. The
-	// benchmark modes set it, so a run does not depend on the models someone
-	// set up on the machine it runs on.
-	SkipSavedModels bool
-
-	// SkipSavedTools leaves out ~/.kvit-coder/tools.yaml, for the same
-	// reason: web search turned on in kvit-coder-ui would change the tools a
-	// benchmark run offers its model.
-	SkipSavedTools bool
-}
-
 // UserDir is ~/.kvit-coder (%USERPROFILE%\.kvit-coder on Windows), where the
 // sessions, the update-check record and the files above live.
 func UserDir() (string, error) {

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/kvit-s/kvit-coder/internal/agent"
-	"github.com/kvit-s/kvit-coder/internal/benchmark"
 	"github.com/kvit-s/kvit-coder/internal/compaction"
 	"github.com/kvit-s/kvit-coder/internal/config"
 	"github.com/kvit-s/kvit-coder/internal/inbox"
@@ -37,7 +36,6 @@ type turnOptions struct {
 	LogFile string
 
 	ConfigPath string // -config; empty searches the usual places
-	ConfigName string // the file name searched for
 
 	ModelRef   string
 	Effort     *stringFlag
@@ -49,13 +47,6 @@ type turnOptions struct {
 	// UntilDone is --until-done: the turn ends only when the model calls
 	// Finish.
 	UntilDone bool
-
-	// Benchmark runs keep a sandbox of their own and an ephemeral session.
-	BenchmarkMode     string // the --benchmark value, empty when not benchmarking
-	HaystackEnabled   bool
-	ThinkbenchEnabled bool
-	ThinkbenchSuffix  string
-	ThinkbenchSuite   string
 
 	SessionName  string
 	ContinueLast bool
@@ -78,21 +69,20 @@ type turnOptions struct {
 // options: the configuration as laid over, the session opened and locked, the
 // tools registered and the runner made. Close releases it all, in reverse.
 type preparedTurn struct {
-	cfg                   *config.Config
-	writer                *ui.Writer
-	logger                *agent.Logger
-	llmClient             *llm.Client
-	runner                *agent.Runner
-	registry              *tools.Registry
-	toolCtx               *tools.ToolContext
-	procRegistry          *procs.Registry
-	inbox                 *inbox.Inbox
-	sess                  *session.Session
-	sessionMgr            *session.Manager
-	systemPrompt          string
-	originalWorkspaceRoot string
-	runCtx                context.Context
-	cancelRun             context.CancelFunc
+	cfg          *config.Config
+	writer       *ui.Writer
+	logger       *agent.Logger
+	llmClient    *llm.Client
+	runner       *agent.Runner
+	registry     *tools.Registry
+	toolCtx      *tools.ToolContext
+	procRegistry *procs.Registry
+	inbox        *inbox.Inbox
+	sess         *session.Session
+	sessionMgr   *session.Manager
+	systemPrompt string
+	runCtx       context.Context
+	cancelRun    context.CancelFunc
 
 	closers []func()
 }
@@ -143,7 +133,7 @@ func prepareTurn(opts turnOptions) (turn *preparedTurn, err error) {
 
 	// With no -config, look for the file in the usual places rather than only
 	// in the directory the agent was started from, so it runs from anywhere.
-	actualConfigPath, note, err := config.ResolveNamed(opts.ConfigPath, opts.ConfigName)
+	actualConfigPath, note, err := config.ResolvePath(opts.ConfigPath)
 	if note != "" {
 		fmt.Fprintln(os.Stderr, note)
 	}
@@ -151,11 +141,7 @@ func prepareTurn(opts turnOptions) (turn *preparedTurn, err error) {
 		return nil, err
 	}
 
-	// Load config. A benchmark run leaves out the model rows and web tool
-	// switches kvit-coder-ui saved in ~/.kvit-coder, so its results do not
-	// depend on what was set up on the machine it ran on.
-	benchmarking := opts.BenchmarkMode != "" || opts.HaystackEnabled || opts.ThinkbenchEnabled
-	cfg, err := config.LoadWith(actualConfigPath, config.LoadOptions{SkipSavedModels: benchmarking, SkipSavedTools: benchmarking})
+	cfg, err := config.Load(actualConfigPath)
 	if err != nil {
 		return nil, fmt.Errorf("Failed to load config: %v", err)
 	}
@@ -182,12 +168,9 @@ func prepareTurn(opts turnOptions) (turn *preparedTurn, err error) {
 	// be pinned below.
 	runIDGiven := os.Getenv(session.RunIDVar) != ""
 	// A -m naming a model a hosted provider offers, and no row has, adds its
-	// row; a benchmark run keeps to the rows of its config file.
-	var offered func(string) (config.ModelEntry, bool, error)
-	if !benchmarking {
-		offered = func(ref string) (config.ModelEntry, bool, error) {
-			return offeredModel(parent, cfg, ref, os.Stderr)
-		}
+	// row.
+	offered := func(ref string) (config.ModelEntry, bool, error) {
+		return offeredModel(parent, cfg, ref, os.Stderr)
 	}
 	resolveModelSelection(cfg, opts.ModelRef, effort, opts.APIBackend, opts.BaseURL, offered)
 	// A fresh install names no model until one is set up. Saying so here
@@ -206,9 +189,6 @@ func prepareTurn(opts turnOptions) (turn *preparedTurn, err error) {
 	// without this a headless --yolo run fails on the first curl it needs.
 	// What is refused outright stays refused, and so do dd and mkfs, where a
 	// wrong answer cannot be taken back.
-	//
-	// It is set here, before the benchmark overrides below, so a benchmark run
-	// keeps its sandbox whatever the flag says.
 	if opts.Yolo {
 		cfg.Workspace.PathSafetyMode = "allow"
 		cfg.Tools.Shell.AllowWithoutAsking = true
@@ -232,49 +212,6 @@ func prepareTurn(opts turnOptions) (turn *preparedTurn, err error) {
 	// directory a terminal run starts in is the workspace.
 	if opts.Workspace != "" {
 		cfg.Workspace.Root = opts.Workspace
-	}
-
-	// Override workspace for benchmark mode - set BEFORE tools are initialized
-	// Store original workspace root for finding benchmarks.yaml
-	t.originalWorkspaceRoot = cfg.Workspace.Root
-	benchmarkEnabled := opts.BenchmarkMode != ""
-	if benchmarkEnabled {
-		baseDir := filepath.Join(cfg.Workspace.Root, ".kvit-coder-benchmark")
-		// Use workspace-{suffix} when --benchmark {suffix} is specified to allow parallel runs
-		// e.g., --benchmark claude uses workspace-claude, --benchmark gemini uses workspace-gemini
-		if opts.BenchmarkMode != "" {
-			cfg.Workspace.Root = filepath.Join(baseDir, "workspace-"+opts.BenchmarkMode)
-		} else {
-			cfg.Workspace.Root = filepath.Join(baseDir, "workspace")
-		}
-		cfg.Workspace.PathSafetyMode = "block"
-		cfg.Workspace.AllowOutsideWorkspace = false
-
-		// Create workspace directory
-		if err := os.MkdirAll(cfg.Workspace.Root, 0755); err != nil {
-			return nil, fmt.Errorf("Failed to create benchmark workspace: %v", err)
-		}
-	}
-
-	// Override workspace for thinkbench mode - hard sandbox, set BEFORE tools init.
-	// The run workspace lives under benchmarks/thinkbench/runs/ (gitignored), kept
-	// physically separate from the suite (held-out graders/references).
-	if opts.ThinkbenchEnabled {
-		// Anchor the run workspace to the suite location (not cwd) so the harness
-		// runs identically from the repo root or from benchmarks/.
-		_, tbRoot := benchmark.ResolveThinkbench(t.originalWorkspaceRoot, opts.ThinkbenchSuite, cfg.Thinkbench.SuiteDir)
-		wsName := "workspace"
-		if opts.ThinkbenchSuffix != "" {
-			wsName = "workspace-" + opts.ThinkbenchSuffix
-		}
-		cfg.Workspace.Root = filepath.Join(tbRoot, "runs", wsName)
-		cfg.Workspace.PathSafetyMode = "block"
-		cfg.Workspace.AllowOutsideWorkspace = false
-		cfg.Workspace.AllowedPaths = nil
-		cfg.Workspace.AllowedReadPaths = nil
-		if err := os.MkdirAll(cfg.Workspace.Root, 0755); err != nil {
-			return nil, fmt.Errorf("Failed to create thinkbench workspace: %v", err)
-		}
 	}
 
 	// What the caller lays over the configuration, last.
@@ -325,6 +262,7 @@ func prepareTurn(opts turnOptions) (turn *preparedTurn, err error) {
 		llm.WithEffortField(cfg.LLM.EffortField),
 		llm.WithReasoningSummary(cfg.ReasoningSummaryOrDefault()),
 		llm.WithTimeout(time.Duration(cfg.LLM.RequestTimeout)*time.Second),
+		llm.WithStreaming(cfg.StreamReplies(cfg.LLM.BaseURL)),
 		llm.WithRetryNotice(func(attempt, maxAttempts int, delay time.Duration, reason error) {
 			// Say it out loud. A failed request that is quietly retried looks
 			// exactly like a slow one from the progress indicator, and the
@@ -336,54 +274,40 @@ func prepareTurn(opts turnOptions) (turn *preparedTurn, err error) {
 	// that outlives a turn now lives in the session directory: spilled tool
 	// output, and (from here on) the steering inbox and background-process
 	// records.
-	//
-	// A benchmark run has no session to continue, so it gets an ephemeral one
-	// in a fresh temp directory, removed on exit.
-	var sess *session.Session
-	if benchmarkEnabled || opts.ThinkbenchEnabled || opts.HaystackEnabled {
-		runDir, err := os.MkdirTemp("", "kvit-coder-run-")
-		if err != nil {
-			return nil, fmt.Errorf("Failed to create run directory: %v", err)
-		}
-		t.defer_(func() { os.RemoveAll(runDir) })
-		if sess, err = session.OpenDir(runDir); err != nil {
-			return nil, fmt.Errorf("Failed to create run session: %v", err)
-		}
-	} else {
-		sessionMgr, err := session.NewManager()
-		if err != nil {
-			return nil, fmt.Errorf("Failed to create session manager: %v", err)
-		}
-		t.sessionMgr = sessionMgr
-		name := opts.SessionName
-		if name == "" && opts.ContinueLast {
-			recent, err := sessionMgr.MostRecent()
-			if err != nil {
-				return nil, fmt.Errorf("Failed to find the most recent session: %v", err)
-			}
-			if recent == "" {
-				writer.Warn("no previous session to continue; starting a new one")
-			}
-			name = recent
-		}
-		if name == "" {
-			name = sessionMgr.GenerateSessionName()
-		}
-		// Pin the run ID to the session, unless the caller already chose one.
-		// Endpoints that route by a session header then send every turn of
-		// this conversation to the backend that already holds its prompt cache.
-		if !runIDGiven {
-			os.Setenv(session.RunIDVar, session.RunIDFor(name))
-		}
-		if sess, err = sessionMgr.Open(name); err != nil {
-			return nil, fmt.Errorf("Failed to open session %q: %v", name, err)
-		}
-		sessionUnlock, err := sess.AcquireLock()
-		if err != nil {
-			return nil, err
-		}
-		t.defer_(sessionUnlock)
+	sessionMgr, err := session.NewManager()
+	if err != nil {
+		return nil, fmt.Errorf("Failed to create session manager: %v", err)
 	}
+	t.sessionMgr = sessionMgr
+	name := opts.SessionName
+	if name == "" && opts.ContinueLast {
+		recent, err := sessionMgr.MostRecent()
+		if err != nil {
+			return nil, fmt.Errorf("Failed to find the most recent session: %v", err)
+		}
+		if recent == "" {
+			writer.Warn("no previous session to continue; starting a new one")
+		}
+		name = recent
+	}
+	if name == "" {
+		name = sessionMgr.GenerateSessionName()
+	}
+	// Pin the run ID to the session, unless the caller already chose one.
+	// Endpoints that route by a session header then send every turn of
+	// this conversation to the backend that already holds its prompt cache.
+	if !runIDGiven {
+		os.Setenv(session.RunIDVar, session.RunIDFor(name))
+	}
+	sess, err := sessionMgr.Open(name)
+	if err != nil {
+		return nil, fmt.Errorf("Failed to open session %q: %v", name, err)
+	}
+	sessionUnlock, err := sess.AcquireLock()
+	if err != nil {
+		return nil, err
+	}
+	t.defer_(sessionUnlock)
 	t.sess = sess
 
 	// The session directory sits outside the workspace and the model is handed
@@ -394,15 +318,7 @@ func prepareTurn(opts turnOptions) (turn *preparedTurn, err error) {
 	// whole session directory now goes on allowed_paths, read and write: it is
 	// the agent's own scratch space, and the workspace root -- the source code
 	// being edited -- is already fully writable without asking.
-	//
-	// A benchmark run keeps the narrower grant. Its workspace is a sandbox with
-	// path_safety_mode=block and both allow lists cleared, and only reading the
-	// spilled output has to survive that.
-	if opts.ThinkbenchEnabled {
-		cfg.Workspace.AllowedReadPaths = append(cfg.Workspace.AllowedReadPaths, sess.TmpDir())
-	} else {
-		cfg.Workspace.AllowedPaths = append(cfg.Workspace.AllowedPaths, sess.Dir())
-	}
+	cfg.Workspace.AllowedPaths = append(cfg.Workspace.AllowedPaths, sess.Dir())
 
 	// Say which process is running this session's turn, so "kvit-coder steer"
 	// with no -s can find it.
@@ -418,6 +334,7 @@ func prepareTurn(opts turnOptions) (turn *preparedTurn, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("Failed to open the process registry: %v", err)
 	}
+	procRegistry.HideEnv(cfg.HiddenCommandEnv())
 	t.procRegistry = procRegistry
 	if cfg.Tools.Procs.Enabled && cfg.Tools.Procs.ShouldKillOnExit() {
 		// Deferred, so it runs synchronously on the way out — after RunExec
@@ -680,6 +597,7 @@ func compactionClient(cfg *config.Config, turnClient *llm.Client, writer *ui.Wri
 		llm.WithReasoningEffort(cfg.DefaultEffort(entry)),
 		llm.WithEffortField(effortField),
 		llm.WithTimeout(time.Duration(cfg.LLM.RequestTimeout)*time.Second),
+		llm.WithStreaming(cfg.StreamReplies(baseURL)),
 	)
 	return client, entry.Model
 }

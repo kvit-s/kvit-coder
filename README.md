@@ -69,8 +69,7 @@ running keep working. In `kvit-coder-ui`, `:update` does the same. See
 Windows Subsystem for Linux (WSL). The macOS builds compile and are published,
 but never tested. Native Windows (10/11, amd64 and arm64) builds, runs, and passes tests;
 it needs Git for Windows (for `sh.exe`, `grep`, and `git` itself) and installs
-via the installer, the portable zip or `install.ps1` (see above). WSL stays supported regardless; benchmarks stay
-WSL/unix-only (see `spec/windows.md`).
+via the installer, the portable zip or `install.ps1` (see above). WSL stays supported regardless.
 
 ## Configure
 
@@ -130,11 +129,6 @@ its own against the built-in rules and the allow and deny lists in
 `tools.shell`. A refused command comes back to the model as a tool result saying
 what it would have done, so the turn can continue with something else. `--yolo`
 disables these prompts for a run.
-
-## Benchmarks
-
-The harness includes three benchmarks. These are designed to check basic agentic
-skills of weak models. See [`benchmarks/README.md`](benchmarks/README.md).
 
 ## Documents
 

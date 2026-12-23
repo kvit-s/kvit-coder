@@ -61,7 +61,7 @@ mcp:
 - `ask_always` — prompt before every call
 - `trust` — never prompt
 
-In a headless/benchmark run with no controlling terminal, `ask_*` falls back to `block` rather than hanging — use `confirm: trust` for trusted servers there.
+In a headless run with no controlling terminal, `ask_*` falls back to `block` rather than hanging — use `confirm: trust` for trusted servers there.
 
 **Server instructions.** A server can send instructions with its `initialize` result: how its tools fit together, what to call first, what to avoid. kvit-coder passes them to the model, in one of two places:
 
@@ -78,13 +78,25 @@ A server whose tools are all removed by `tools.allow` / `tools.deny` has its ins
 
 Headless runs automatically load `CLAUDE.md` from the directory where `kvit-coder` was launched, then apply the `-p` prompt as the user request. The instructions are sent as user-level context, not appended to the system prompt, matching Claude Code's behavior more closely than `agent_file`.
 
+Where there is no `CLAUDE.md`, or it is empty, `AGENTS.md` in the same directory is read instead. Only one of the two is read, unless the `CLAUDE.md` refers to the other.
+
+**References to other files.** The file can name others as `@path`, as in Claude Code, and their text is sent after its own. A `CLAUDE.md` holding only the line `@AGENTS.md` therefore gives the model what is in `AGENTS.md`.
+
+- The `@` starts a word, anywhere in a line. The path ends at the first space; write a space inside it as `\ `.
+- A relative path counts from the folder of the file that names it. A file named this way can name others, up to four references deep, and each file is sent once.
+- An `@` in backticks, a fenced code block or an HTML comment is left alone, and so is one that names no file, such as `@someone`.
+- A file outside the project is sent only when `workspace.allowed_read_paths` or `allowed_paths` covers it, and `denied_paths` always wins. Claude Code asks in that case; here nobody may be there to ask. This holds under `--yolo` too, because the text goes to the model before it has asked for anything, and a repository written by somebody else could name a private file.
+- Files over 256 KB and files that are not text are left out.
+
+A run prints a warning for each file it left out. `-pq` prints none.
+
 Customize or disable this in config:
 
 ```yaml
 agent:
   project_instructions:
     enabled: true
-    path: CLAUDE.md   # relative to the launch directory, or absolute
+    path: docs/RULES.md   # the only file looked for; relative to the launch directory, or absolute
 ```
 
 Or for one run, leaving the config alone: `--no-project-instructions` loads no

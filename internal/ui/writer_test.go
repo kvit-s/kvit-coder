@@ -161,9 +161,7 @@ func TestProgressIndentedUnderToolCall(t *testing.T) {
 }
 
 // TestHeadlessProgressStaysQuietWhenPiped: redrawing in place would put control
-// characters into a log file or a benchmark transcript, so a non-terminal
-// stderr gets nothing — which is what it got before, and what the benchmark
-// harness parses.
+// characters into a log file, so a non-terminal stderr gets nothing.
 func TestHeadlessProgressStaysQuietWhenPiped(t *testing.T) {
 	w, buf := newProgressWriter(false)
 

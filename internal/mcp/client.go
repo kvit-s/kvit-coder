@@ -23,7 +23,6 @@ package mcp
 
 import (
 	"context"
-	"strings"
 )
 
 // Protocol version this client implements and offers during initialize. Servers
@@ -56,12 +55,6 @@ const (
 // NamespacedName builds the model-facing tool name for a server's tool.
 func NamespacedName(server, tool string) string {
 	return NamePrefix + Separator + server + Separator + tool
-}
-
-// IsToolName reports whether a tool name belongs to the MCP namespace. The agent
-// loop uses this to exempt MCP tools from its blanket per-tool timeout.
-func IsToolName(name string) bool {
-	return strings.HasPrefix(name, NamePrefix+Separator)
 }
 
 // ToolDescriptor describes one tool advertised by an MCP server (the shape of a

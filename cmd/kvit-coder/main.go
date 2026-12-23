@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/kvit-s/kvit-coder/internal/agent"
-	"github.com/kvit-s/kvit-coder/internal/benchmark"
 	"github.com/kvit-s/kvit-coder/internal/config"
 	"github.com/kvit-s/kvit-coder/internal/inbox"
 	"github.com/kvit-s/kvit-coder/internal/permissions"
@@ -40,7 +39,6 @@ var (
 // given no prompt.
 func printUsage() {
 	fmt.Fprintln(os.Stderr, `Usage: kvit-coder -p "prompt" [options]`)
-	fmt.Fprintln(os.Stderr, "       kvit-coder --benchmark [options]")
 	fmt.Fprintln(os.Stderr, "       kvit-coder acp [options]")
 	fmt.Fprintln(os.Stderr, "       kvit-coder auth status [--json] | kvit-coder auth login")
 	fmt.Fprintln(os.Stderr, "       kvit-coder models [--json] [--refresh]")
@@ -99,26 +97,6 @@ func main() {
 	untilDone := flag.Bool("until-done", false, "end the turn only when the model calls Finish; a reply with no tool call is answered by telling it to go on (see docs/cli.md)")
 	showVersion := flag.Bool("version", false, "show version information and exit")
 
-	// Benchmark flags
-	benchmarkMode := flag.String("benchmark", "", "run benchmark mode (optional suffix, e.g., 'x5' uses config-x5.yaml)")
-	benchmarkRuns := flag.Int("n", 10, "number of runs per benchmark")
-	benchmarkCategory := flag.String("benchmark-category", "", "filter benchmarks by category (comma-separated)")
-	benchmarkID := flag.String("benchmark-id", "", "run specific benchmark IDs (comma-separated)")
-	benchmarkOutput := flag.String("o", "", "benchmark output file (default: .kvit-coder-benchmark/results/benchmark-{timestamp}.md)")
-	benchmarkNoResume := flag.Bool("no-resume", false, "force fresh benchmark start (ignore existing results)")
-	benchmarkList := flag.Bool("benchmark-list", false, "list available benchmarks and exit")
-
-	// Haystack benchmark flags (needle retrieval - large context tests)
-	benchHaystack := flag.String("bench-haystack", "", "run haystack (needle retrieval) benchmarks (optional suffix)")
-	benchHaystackID := flag.String("bench-haystack-id", "", "run specific haystack benchmark IDs (comma-separated)")
-
-	// Thinkbench benchmark flags (autonomous coding agent tasks, held-out grader)
-	benchThinkbench := flag.String("bench-thinkbench", "", "run thinkbench (coding agent) benchmarks (optional suffix)")
-	benchThinkbenchID := flag.String("bench-thinkbench-id", "", "run specific thinkbench task slugs (comma-separated)")
-	benchThinkbenchTypes := flag.String("bench-thinkbench-types", "", "filter thinkbench tasks by type (comma-separated)")
-	benchThinkbenchResume := flag.Bool("bench-thinkbench-resume", false, "resume the most recent interrupted thinkbench run (default: start fresh)")
-	thinkbenchSuite := flag.String("thinkbench-suite", "", "override thinkbench suite directory")
-
 	// Session flags
 	sessionName := flag.String("s", "", "session name: continue existing session or create new one with this name")
 	continueLast := flag.Bool("c", false, "continue the most recent session")
@@ -129,7 +107,7 @@ func main() {
 	killBackground := flag.String("kill-background", "", "stop running background processes for a session ('all' for every session) and exit")
 	listBackground := flag.String("list-background", "", "list running background processes for a session ('all' for every session) and exit")
 	agentFile := flag.String("agent-file", "", "path to agent file (content appended to system prompt)")
-	projectInstructionsFile := flag.String("project-instructions", "", "read this file as the project instructions for this run, in place of CLAUDE.md in the launch directory")
+	projectInstructionsFile := flag.String("project-instructions", "", "read this file as the project instructions for this run, in place of CLAUDE.md or AGENTS.md in the launch directory")
 	noProjectInstructions := flag.Bool("no-project-instructions", false, "load no project instructions file for this run")
 	var imagePaths pathList
 	flag.Var(&imagePaths, "image", "attach an image file to the prompt so the model can see it (repeatable)")
@@ -222,10 +200,6 @@ func main() {
 		}
 	}
 
-	// Version line for benchmark reports. Named apart from the package-level
-	// version, which ldflags stamps and which this line reports.
-	versionLine := fmt.Sprintf("kvit-coder %s (commit %s, built %s)", version, commitHash, buildDate)
-
 	// Determine exec mode and quiet mode
 	var execMode bool
 	var promptText string
@@ -266,60 +240,9 @@ func main() {
 		writer.SetHeadless(true)
 	}
 
-	// Determine config path - if benchmark mode has a suffix, use config-{suffix}.yaml
-	// Use "." for no suffix (plain benchmark mode)
-	benchmarkEnabled := *benchmarkMode != ""
-	benchmarkSuffix := *benchmarkMode
-	if benchmarkSuffix == "." {
-		benchmarkSuffix = "" // "." means no suffix
-	}
-
-	// Also handle --bench-haystack suffix
-	haystackSuffix := *benchHaystack
-	if haystackSuffix == "." || haystackSuffix == "true" {
-		haystackSuffix = ""
-	}
-
-	// Also handle --bench-thinkbench suffix
-	thinkbenchEnabled := *benchThinkbench != ""
-	thinkbenchSuffix := *benchThinkbench
-	if thinkbenchSuffix == "." || thinkbenchSuffix == "true" {
-		thinkbenchSuffix = ""
-	}
-
-	// Use config-{suffix}.yaml if suffix is provided (from any benchmark mode)
-	configName := config.DefaultConfigName
-	switch {
-	case benchmarkSuffix != "":
-		configName = fmt.Sprintf("config-%s.yaml", benchmarkSuffix)
-	case haystackSuffix != "":
-		configName = fmt.Sprintf("config-%s.yaml", haystackSuffix)
-	case thinkbenchSuffix != "":
-		configName = fmt.Sprintf("config-%s.yaml", thinkbenchSuffix)
-	}
-
-	// Handle --benchmark-list early: it needs only the config.
-	if *benchmarkList {
-		actualConfigPath, note, err := config.ResolveNamed(*configPath, configName)
-		if note != "" {
-			fmt.Fprintln(os.Stderr, note)
-		}
-		if err != nil {
-			log.Fatalf("%v", err)
-		}
-		cfg, err := config.Load(actualConfigPath)
-		if err != nil {
-			log.Fatalf("Failed to load config: %v", err)
-		}
-		if err := benchmark.ListBenchmarks(cfg); err != nil {
-			log.Fatalf("Failed to list benchmarks: %v", err)
-		}
-		return
-	}
-
-	// Require -p or a benchmark mode before anything is created on disk.
+	// Require -p before anything is created on disk.
 	// kvit-coder is headless; kvit-coder-ui is the interactive front end.
-	if !execMode && !benchmarkEnabled && !thinkbenchEnabled && *benchHaystack == "" {
+	if !execMode {
 		printUsage()
 		os.Exit(1)
 	}
@@ -354,27 +277,21 @@ func main() {
 
 	// Everything the turn needs, set up the way every turn is (turn.go).
 	turn, err := prepareTurn(turnOptions{
-		Writer:            writer,
-		LogFile:           *logFile,
-		ConfigPath:        *configPath,
-		ConfigName:        configName,
-		ModelRef:          modelRef,
-		Effort:            effort,
-		APIBackend:        *apiBackend,
-		BaseURL:           *baseURL,
-		AgentFile:         *agentFile,
-		Yolo:              *yolo,
-		Structured:        *structured,
-		UntilDone:         *untilDone,
-		BenchmarkMode:     *benchmarkMode,
-		HaystackEnabled:   *benchHaystack != "",
-		ThinkbenchEnabled: thinkbenchEnabled,
-		ThinkbenchSuffix:  thinkbenchSuffix,
-		ThinkbenchSuite:   *thinkbenchSuite,
-		SessionName:       *sessionName,
-		ContinueLast:      *continueLast,
-		ReadTerminal:      !*compactOnly,
-		Interrupts:        true,
+		Writer:       writer,
+		LogFile:      *logFile,
+		ConfigPath:   *configPath,
+		ModelRef:     modelRef,
+		Effort:       effort,
+		APIBackend:   *apiBackend,
+		BaseURL:      *baseURL,
+		AgentFile:    *agentFile,
+		Yolo:         *yolo,
+		Structured:   *structured,
+		UntilDone:    *untilDone,
+		SessionName:  *sessionName,
+		ContinueLast: *continueLast,
+		ReadTerminal: !*compactOnly,
+		Interrupts:   true,
 	})
 	if err != nil {
 		if promptErr, ok := err.(promptSetupError); ok {
@@ -388,97 +305,12 @@ func main() {
 	runner := turn.runner
 	systemPrompt := turn.systemPrompt
 	runCtx := turn.runCtx
-	originalWorkspaceRoot := turn.originalWorkspaceRoot
 
 	if *compactOnly {
 		if err := repl.CompactSession(runCtx, runner, writer, cfg, systemPrompt, turn.sess, *compactFocus); err != nil {
 			writer.Error(fmt.Sprintf("compaction failed: %v", err))
 			turn.Close()
 			os.Exit(1)
-		}
-		return
-	}
-
-	// Run benchmark mode if requested
-	if benchmarkEnabled {
-		writer.StartupInfo("Agent REPL Benchmark Mode")
-		writer.StartupInfo(fmt.Sprintf("Model: %s @ %s", cfg.ModelDisplay(), cfg.LLM.BaseURL))
-		fmt.Println()
-
-		flags := benchmark.CLIFlags{
-			Enabled:     true,
-			Runs:        *benchmarkRuns,
-			Category:    *benchmarkCategory,
-			BenchmarkID: *benchmarkID,
-			OutputFile:  *benchmarkOutput,
-			NoResume:    *benchmarkNoResume,
-			Suffix:      benchmarkSuffix,
-		}
-
-		if err := benchmark.Run(runCtx, flags, runner, cfg, systemPrompt, versionLine, originalWorkspaceRoot); err != nil {
-			log.Fatalf("Benchmark failed: %v", err)
-		}
-		return
-	}
-
-	// Run haystack (needle retrieval) benchmark mode if requested
-	haystackEnabled := *benchHaystack != ""
-	if haystackEnabled {
-		writer.StartupInfo("Haystack Benchmark Mode (Needle Retrieval)")
-		writer.StartupInfo(fmt.Sprintf("Model: %s @ %s", cfg.ModelDisplay(), cfg.LLM.BaseURL))
-		fmt.Println()
-
-		flags := benchmark.HaystackCLIFlags{
-			Enabled:     true,
-			Runs:        *benchmarkRuns,
-			BenchmarkID: *benchHaystackID,
-			OutputFile:  *benchmarkOutput,
-			NoResume:    *benchmarkNoResume,
-			Suffix:      haystackSuffix,
-		}
-
-		if err := benchmark.RunHaystack(runCtx, flags, cfg, versionLine, originalWorkspaceRoot); err != nil {
-			log.Fatalf("Haystack benchmark failed: %v", err)
-		}
-		return
-	}
-
-	// Run thinkbench (coding agent) benchmark mode if requested
-	if thinkbenchEnabled {
-		// Resolve trials: explicit -n wins, else config thinkbench.trials, else 3.
-		nSet := false
-		flag.Visit(func(f *flag.Flag) {
-			if f.Name == "n" {
-				nSet = true
-			}
-		})
-		trials := *benchmarkRuns
-		if !nSet {
-			if cfg.Thinkbench.Trials > 0 {
-				trials = cfg.Thinkbench.Trials
-			} else {
-				trials = 3
-			}
-		}
-
-		writer.StartupInfo("Thinkbench Benchmark Mode (Coding Agent)")
-		writer.StartupInfo(fmt.Sprintf("Model: %s @ %s", cfg.ModelDisplay(), cfg.LLM.BaseURL))
-		fmt.Println()
-
-		flags := benchmark.ThinkbenchCLIFlags{
-			Enabled:     true,
-			Runs:        trials,
-			BenchmarkID: *benchThinkbenchID,
-			Types:       *benchThinkbenchTypes,
-			SuiteDir:    *thinkbenchSuite,
-			OutputFile:  *benchmarkOutput,
-			NoResume:    *benchmarkNoResume,
-			Resume:      *benchThinkbenchResume,
-			Suffix:      thinkbenchSuffix,
-		}
-
-		if err := benchmark.RunThinkbench(runCtx, flags, runner, cfg, systemPrompt, versionLine, originalWorkspaceRoot); err != nil {
-			log.Fatalf("Thinkbench benchmark failed: %v", err)
 		}
 		return
 	}
@@ -493,7 +325,10 @@ func main() {
 		log.Fatalf("Failed to load project instructions: %v", err)
 	}
 	if projectInstructions != nil {
-		writer.Debug(fmt.Sprintf("Project instructions: %s", projectInstructions.Path))
+		writer.Debug(fmt.Sprintf("Project instructions: %s", strings.Join(append([]string{projectInstructions.Path}, projectInstructions.Referenced...), ", ")))
+		for _, skipped := range projectInstructions.Skipped {
+			writer.Warn("project instructions: " + skipped)
+		}
 	}
 
 	// Show startup info, unless the UI already showed its own banner: it
@@ -517,7 +352,7 @@ func main() {
 		promptText = attachPastes(promptText, []string(pastePaths), turn.sess, writer)
 	}
 
-	// Run in exec mode (always, since we require -p or --benchmark). The run
+	// Run in exec mode (always, since we require -p). The run
 	// says how its turn ended on its last line and in its exit status, so
 	// whatever started this process can tell an answer from a turn that
 	// stopped before the work was done or failed (docs/cli.md). Exiting runs
@@ -608,8 +443,7 @@ func applyProjectInstructionsFlags(cfg *config.Config, path string, off bool, la
 
 // startStdinReader queues each line typed at the terminal for the running
 // turn, and reports whether it started. It starts only when stdin is a
-// terminal: a piped run and the benchmark harness have a stdin that is not a
-// person, and reading it would consume input meant for something else. The
+// terminal: a piped run has a stdin that is not a person, and reading it would consume input meant for something else. The
 // goroutine ends with the process.
 func startStdinReader(steering *inbox.Inbox, writer *ui.Writer) bool {
 	if !stdinIsATerminal() {

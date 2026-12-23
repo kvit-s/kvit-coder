@@ -332,49 +332,6 @@ func FindMostSimilarLine(content, search string) (lineNum int, line string, rati
 	return bestLineNum, bestLine, bestRatio
 }
 
-// FindSimilarChunk finds a chunk of lines similar to the search text
-// Returns the start line number, the chunk, and similarity ratio
-func FindSimilarChunk(content, search string, contextLines int) (startLine int, chunk string, ratio float64) {
-	contentLines := strings.Split(content, "\n")
-	searchLines := strings.Split(search, "\n")
-	searchLineCount := len(searchLines)
-
-	if searchLineCount == 0 {
-		return 0, "", 0
-	}
-
-	bestRatio := 0.0
-	bestStartLine := 0
-	bestChunk := ""
-
-	// Slide a window of searchLineCount lines through content
-	for i := 0; i <= len(contentLines)-searchLineCount; i++ {
-		chunk := strings.Join(contentLines[i:i+searchLineCount], "\n")
-		r := SimilarityRatio(NormalizeWhitespace(chunk), NormalizeWhitespace(search))
-
-		if r > bestRatio {
-			bestRatio = r
-			bestStartLine = i + 1
-			bestChunk = chunk
-		}
-	}
-
-	// If we found a good match, expand with context
-	if bestRatio > 0.5 && contextLines > 0 {
-		start := bestStartLine - 1 - contextLines
-		if start < 0 {
-			start = 0
-		}
-		end := bestStartLine - 1 + searchLineCount + contextLines
-		if end > len(contentLines) {
-			end = len(contentLines)
-		}
-		bestChunk = strings.Join(contentLines[start:end], "\n")
-	}
-
-	return bestStartLine, bestChunk, bestRatio
-}
-
 // MatchWithNormalization tries to match search text with progressive normalization levels
 // Returns position and the normalization level that succeeded:
 // 0 = exact, 1 = rstrip, 2 = full strip, 3 = fuzzy

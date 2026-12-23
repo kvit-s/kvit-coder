@@ -102,8 +102,8 @@ func TestCompactionRunsBeforeTheRequestThatWouldNotFit(t *testing.T) {
 	}
 }
 
-// TestNoCompactionWithoutAStart: a run with no CompactionStart — a benchmark,
-// a subagent — never compacts.
+// TestNoCompactionWithoutAStart: a run with no CompactionStart, such as a
+// subagent, never compacts.
 func TestNoCompactionWithoutAStart(t *testing.T) {
 	client := newFakeClient(withUsage(calls(toolCall("c1", "echo", nil)), 99_000), answer("done"))
 	runner, _ := newTestRunner(t, testConfig(), client, &scriptedTool{name: "echo"})

@@ -126,7 +126,7 @@ func runModels(args []string, stdout, stderr io.Writer) int {
 // would use, or the rows of models.yaml alone when there is none yet, as on a
 // new install.
 func modelsConfig(configPath string, stderr io.Writer) (*config.Config, error) {
-	path, note, err := config.ResolveNamed(configPath, config.DefaultConfigName)
+	path, note, err := config.ResolvePath(configPath)
 	if note != "" {
 		fmt.Fprintln(stderr, note)
 	}

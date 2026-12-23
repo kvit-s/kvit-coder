@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,7 +53,13 @@ type Config struct {
 		// Empty follows merge_thinking, because thinking that is never
 		// requested cannot be merged.
 		ReasoningSummary string `yaml:"reasoning_summary"`
-		// RequestTimeout bounds one HTTP request to the model, in seconds.
+		// Stream asks for replies as they are written, so that RequestTimeout
+		// does not end a long reply that is still arriving. Unset follows the
+		// endpoint; see StreamReplies.
+		Stream *bool `yaml:"stream"`
+		// RequestTimeout bounds one HTTP request to the model, in seconds:
+		// how long the endpoint may send nothing when the reply is streamed
+		// (Stream), and the whole request when it is not.
 		// A request that exceeds it is retried, so this times the retry count
 		// is how long a turn can stall on an endpoint that never answers.
 		// Default 600.
@@ -66,8 +73,7 @@ type Config struct {
 		// token counts after each answer. It is an OpenRouter endpoint
 		// (/generation) and returns 404 everywhere else, so it is off by
 		// default: leaving it on doubles the HTTP requests per iteration.
-		GenerationStats bool   `yaml:"generation_stats"`
-		BenchmarkCmd    string `yaml:"benchmark_cmd"` // External command for benchmarks (use {prompt} placeholder)
+		GenerationStats bool `yaml:"generation_stats"`
 	} `yaml:"llm"`
 
 	Workspace struct {
@@ -101,8 +107,6 @@ type Config struct {
 	Safety SafetyConfig `yaml:"safety"`
 
 	Diagnostics DiagnosticsConfig `yaml:"diagnostics"`
-
-	Thinkbench ThinkbenchConfig `yaml:"thinkbench"`
 
 	MCP MCPConfig `yaml:"mcp"`
 
@@ -152,6 +156,11 @@ type Config struct {
 	// names no base_url would inherit the default entry's, sending its
 	// key to the wrong endpoint.
 	fileBaseURL string
+
+	// fileAPIKeyEnv is the `llm:` block's own api_key_env, kept from load
+	// because ApplyModel writes the selected entry's over it, and
+	// HiddenCommandEnv hides both.
+	fileAPIKeyEnv string
 
 	// entryHeaders are the headers of the entry ApplyModel last made active.
 	// LLMHeaders sends them on top of llm.headers, which stays as the file
@@ -412,10 +421,10 @@ func (c *Config) ApplyProfile(profile string) {
 // ProjectInstructionsConfig controls the Claude-Code-style project instruction
 // file loaded for headless -p runs.
 type ProjectInstructionsConfig struct {
-	// Enabled defaults to true when unset, so an existing CLAUDE.md is picked up.
+	// Enabled defaults to true when unset, so an existing file is picked up.
 	Enabled *bool `yaml:"enabled"`
 	// Path is resolved relative to the directory kvit-coder was launched from.
-	// Defaults to "CLAUDE.md".
+	// Unset, CLAUDE.md is read, or AGENTS.md where there is no CLAUDE.md.
 	Path string `yaml:"path"`
 }
 
@@ -424,12 +433,14 @@ func (p ProjectInstructionsConfig) IsEnabled() bool {
 	return p.Enabled == nil || *p.Enabled
 }
 
-// PathOrDefault returns the configured project instructions path.
-func (p ProjectInstructionsConfig) PathOrDefault() string {
+// Paths returns the files to look for, of which the first that exists and is
+// not empty is read. A configured path stands alone: whoever names a file means
+// that one, and not another when it is missing.
+func (p ProjectInstructionsConfig) Paths() []string {
 	if p.Path == "" {
-		return "CLAUDE.md"
+		return []string{"CLAUDE.md", "AGENTS.md"}
 	}
-	return p.Path
+	return []string{p.Path}
 }
 
 // MCPConfig configures the Model Context Protocol (MCP) client. MCP lets
@@ -550,65 +561,6 @@ func (m *MCPConfig) GetConfirm() string {
 		return "ask_once"
 	}
 	return m.Confirm
-}
-
-// ThinkbenchConfig configures the thinkbench benchmark family (autonomous coding
-// agent tasks graded by a held-out python grader). See thinkbench-plan.md.
-type ThinkbenchConfig struct {
-	// SuiteDir overrides the auto-discovered suite directory
-	// (default: benchmarks/thinkbench/suite, discovered from the repo root).
-	SuiteDir string `yaml:"suite_dir"`
-	// TimeoutPerRun is the per-task agent-loop timeout in seconds (default: 600).
-	TimeoutPerRun int `yaml:"timeout_per_run"`
-	// UVPython pins the python version for the uv env (default: "3.11").
-	UVPython string `yaml:"uv_python"`
-	// Sandbox selects the OS sandbox for agent run_command:
-	// "auto" (default; bwrap→firejail→none), "bwrap", "firejail", "none", or
-	// "require" (auto, but hard-fail if no sandbox tool is available).
-	Sandbox string `yaml:"sandbox"`
-	// Types restricts which task types run (default: all graded types, excluding observed).
-	Types []string `yaml:"types"`
-	// Trials is the default trials-per-task (overridden by -n on the command line).
-	Trials int `yaml:"trials"`
-	// PipPackages are installed into the shared uv env at preflight so agents can
-	// use common test deps without reaching outside the sandbox to find them.
-	// nil (unset) defaults to ["pytest"]; an explicit empty list installs nothing.
-	PipPackages []string `yaml:"pip_packages"`
-	// IncludeObserved runs the ungraded ambiguous-spec tasks too (persist-only).
-	IncludeObserved bool `yaml:"include_observed"`
-}
-
-// GetTimeoutPerRun returns the per-run timeout in seconds, defaulting to 600.
-func (t *ThinkbenchConfig) GetTimeoutPerRun() int {
-	if t.TimeoutPerRun <= 0 {
-		return 600
-	}
-	return t.TimeoutPerRun
-}
-
-// GetUVPython returns the pinned python version, defaulting to "3.11".
-func (t *ThinkbenchConfig) GetUVPython() string {
-	if t.UVPython == "" {
-		return "3.11"
-	}
-	return t.UVPython
-}
-
-// GetSandbox returns the sandbox mode, defaulting to "auto".
-func (t *ThinkbenchConfig) GetSandbox() string {
-	if t.Sandbox == "" {
-		return "auto"
-	}
-	return t.Sandbox
-}
-
-// GetPipPackages returns the packages to pre-install into the uv env. An unset
-// (nil) list defaults to ["pytest"]; an explicit empty list installs nothing.
-func (t *ThinkbenchConfig) GetPipPackages() []string {
-	if t.PipPackages == nil {
-		return []string{"pytest"}
-	}
-	return t.PipPackages
 }
 
 // DiagnosticsConfig configures anomaly interrogation/logging (Improvement 2).
@@ -869,7 +821,7 @@ type QuestionToolConfig struct {
 	Enabled bool `yaml:"enabled"`
 	// Timeout is how long a run with no terminal waits for an answer to appear
 	// in the session inbox, in seconds. Zero, the default, falls back at once,
-	// so a benchmark or scripted run never hangs on a question. A supervised
+	// so a scripted run never hangs on a question. A supervised
 	// headless run sets it to a few minutes.
 	Timeout int `yaml:"timeout"`
 }
@@ -1023,20 +975,9 @@ type ShellToolConfig struct {
 	AllowedCommands    []string `yaml:"allowed_commands"`    // allowlist (empty = allow all)
 	DisallowedCommands []string `yaml:"disallowed_commands"` // blocklist (checked after allowlist)
 
-	// InjectEnv, when non-empty, replaces the child process environment for shell
-	// commands with os.Environ() plus these "KEY=VALUE" entries. Used by the
-	// thinkbench harness to point python3/pip at the uv environment without naming
-	// an outside path in the command string. Empty = inherit parent env (default).
-	InjectEnv []string `yaml:"-"`
-	// ExecPrefix, when non-empty, is prepended (as an argv) before "sh -c <command>"
-	// when running shell commands. Used by the thinkbench harness to wrap agent
-	// commands in an OS sandbox (e.g. bwrap). Empty = run "sh -c" directly (default).
-	ExecPrefix []string `yaml:"-"`
 	// AllowInterpreters, when true, lifts the default block on interpreter
-	// one-liners (python -c, node -e, perl -e, ...). Set by the thinkbench harness,
-	// whose tasks are interpreter-driven and sandboxed, and opt-in via benchmark
-	// configs (e.g. SWE-bench, which runs in a Docker container and needs python -c
-	// to introspect the codebase). Default false (blocked) for normal use.
+	// one-liners (python -c, node -e, perl -e, ...), for a run that is already
+	// inside a container or another sandbox. Default false (blocked).
 	AllowInterpreters bool `yaml:"allow_interpreters"`
 
 	// AllowWithoutAsking answers yes to every command that would otherwise
@@ -1048,6 +989,11 @@ type ShellToolConfig struct {
 	// refusal rather than a pause: without this, a headless --yolo run fails
 	// on the first curl it needs.
 	AllowWithoutAsking bool `yaml:"allow_without_asking"`
+
+	// ExposeModelKeys leaves the variables the models' keys are read from in
+	// the environment of the commands the model runs. Default false: see
+	// HiddenCommandEnv.
+	ExposeModelKeys bool `yaml:"expose_model_keys"`
 
 	// DefaultTimeout is how long a shell command may run when the call does
 	// not ask for a timeout, in seconds. Default 120.
@@ -1150,6 +1096,42 @@ func (c *Config) LLMHeaders() map[string]string {
 	return parseHeaders(c.LLM.Headers, c.entryHeaders)
 }
 
+// StreamReplies reports whether replies from the endpoint at baseURL are asked
+// for as they are written: what llm.stream says, else yes for a hosted
+// endpoint and no for a plain-http one, which is a server on the person's own
+// network. Those build a streamed reply's tool calls with code of their own,
+// apart from what they use for a whole one and more often wrong, and there
+// request_timeout can be raised to what the machine needs.
+func (c *Config) StreamReplies(baseURL string) bool {
+	if c.LLM.Stream != nil {
+		return *c.LLM.Stream
+	}
+	return !strings.HasPrefix(strings.ToLower(baseURL), "http://")
+}
+
+// HiddenCommandEnv names the environment variables a command the model runs
+// is started without: those the configured models read their keys from. The
+// model has no use for them, and a command that prints its environment would
+// put them in the conversation. It is not a barrier: a command can still read
+// ~/.kvit-coder/credentials.json. Empty with tools.shell.expose_model_keys.
+func (c *Config) HiddenCommandEnv() []string {
+	if c.Tools.Shell.ExposeModelKeys {
+		return nil
+	}
+	var names []string
+	add := func(name string) {
+		if name = strings.TrimSpace(name); name != "" && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	add(c.fileAPIKeyEnv)
+	add(c.LLM.APIKeyEnv)
+	for _, entry := range c.ModelList() {
+		add(entry.APIKeyEnv)
+	}
+	return names
+}
+
 // HeadersFor is LLMHeaders for an entry other than the active one, such as
 // the summarizer entry that writes session titles: llm.headers with that
 // entry's headers laid over them.
@@ -1189,11 +1171,6 @@ func parseHeaders(lists ...[]string) map[string]string {
 // tool switches kvit-coder-ui saved beside it in ~/.kvit-coder (see
 // userfiles.go).
 func Load(path string) (*Config, error) {
-	return LoadWith(path, LoadOptions{})
-}
-
-// LoadWith is Load with options; see LoadOptions.
-func LoadWith(path string, opts LoadOptions) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -1208,19 +1185,15 @@ func LoadWith(path string, opts LoadOptions) (*Config, error) {
 
 	// Without a home directory there is no models.yaml to read, which is
 	// not a reason to refuse a config file that works on its own.
-	if !opts.SkipSavedModels {
-		if saved, err := SavedModelsPath(); err == nil {
-			if err := cfg.mergeSavedModels(saved); err != nil {
-				return nil, err
-			}
+	if saved, err := SavedModelsPath(); err == nil {
+		if err := cfg.mergeSavedModels(saved); err != nil {
+			return nil, err
 		}
 	}
 
 	toolsPath := ""
-	if !opts.SkipSavedTools {
-		if p, err := SavedToolsPath(); err == nil {
-			toolsPath = p
-		}
+	if p, err := SavedToolsPath(); err == nil {
+		toolsPath = p
 	}
 	if err := cfg.mergeSavedTools(toolsPath, data); err != nil {
 		return nil, err
@@ -1304,6 +1277,7 @@ func LoadWith(path string, opts LoadOptions) (*Config, error) {
 	cfg.defaultProfile = strings.ToLower(strings.TrimSpace(cfg.Agent.Profile))
 	cfg.fileEffortField = cfg.LLM.EffortField
 	cfg.fileBaseURL = cfg.LLM.BaseURL
+	cfg.fileAPIKeyEnv = cfg.LLM.APIKeyEnv
 	cfg.snapshotProfileRaw()
 	initialProfile := cfg.defaultProfile
 	if len(cfg.Models) > 0 {

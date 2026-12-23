@@ -4,9 +4,9 @@ package permissions
 // which builtin rules apply.
 type Options struct {
 	// AllowInterpreters lifts the rules on `eval` and on interpreter
-	// one-liners (python -c, node -e). The benchmark harnesses set it: their
-	// tasks are interpreter-driven and run inside an OS sandbox, where a
-	// one-liner grants nothing the task did not already have.
+	// one-liners (python -c, node -e). tools.shell.allow_interpreters sets it,
+	// for a run inside a sandbox, where a one-liner grants nothing the task
+	// did not already have.
 	AllowInterpreters bool
 	// EditToolAvailable adds the rule against editing a file with sed -i,
 	// which only makes sense when there is an Edit tool to use instead.
@@ -94,8 +94,7 @@ func Builtin(opts Options) []Rule {
 	// give — a one-liner edits files without going through the Edit tool —
 	// which is the same concern as the sed -i rule below and the same answer:
 	// a model that reaches for the right tool does not need the wrong one shut.
-	// AllowInterpreters lifts them for the benchmark harnesses as well, whose
-	// tasks are interpreter-driven and which run inside an OS sandbox.
+	// AllowInterpreters lifts them there as well.
 	//
 	// This is not a hole that lifting them opens. Anything reachable through
 	// `python3 -c` is reachable by writing the same code to a file and running

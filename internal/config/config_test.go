@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -192,8 +193,8 @@ func TestProjectInstructionsConfig(t *testing.T) {
 	if !defaults.IsEnabled() {
 		t.Error("project instructions should default to enabled")
 	}
-	if got := defaults.PathOrDefault(); got != "CLAUDE.md" {
-		t.Errorf("PathOrDefault default = %q, want CLAUDE.md", got)
+	if got, want := defaults.Paths(), []string{"CLAUDE.md", "AGENTS.md"}; !slices.Equal(got, want) {
+		t.Errorf("Paths() by default = %q, want %q", got, want)
 	}
 
 	tmpDir := t.TempDir()
@@ -217,8 +218,8 @@ func TestProjectInstructionsConfig(t *testing.T) {
 	if cfg.Agent.ProjectInstructions.IsEnabled() {
 		t.Error("ProjectInstructions.IsEnabled() = true, want false")
 	}
-	if got := cfg.Agent.ProjectInstructions.PathOrDefault(); got != "AGENTS.md" {
-		t.Errorf("ProjectInstructions.PathOrDefault() = %q, want AGENTS.md", got)
+	if got, want := cfg.Agent.ProjectInstructions.Paths(), []string{"AGENTS.md"}; !slices.Equal(got, want) {
+		t.Errorf("ProjectInstructions.Paths() = %q, want %q", got, want)
 	}
 }
 

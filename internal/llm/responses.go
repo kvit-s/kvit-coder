@@ -98,12 +98,10 @@ type responsesResponse struct {
 
 // chatViaResponses answers a ChatRequest by calling /responses.
 func (c *Client) chatViaResponses(ctx context.Context, req ChatRequest) (*ChatResponse, error) {
-	body, err := c.responsesRequestBody(req)
-	if err != nil {
-		return nil, fmt.Errorf("marshal request: %w", err)
-	}
-
-	respBody, _, err := c.postJSON(ctx, "/responses", body)
+	respBody, _, err := c.send(ctx, "/responses", func(stream bool) (*requestBody, error) {
+		req.Stream = stream
+		return c.responsesRequestBody(req)
+	}, func() streamedReply { return &responsesStream{} })
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +141,7 @@ func (c *Client) buildResponsesRequest(req ChatRequest) responsesRequest {
 		// that replay possible for a reasoning model.
 		Store:   false,
 		Include: []string{"reasoning.encrypted_content"},
-		Stream:  false,
+		Stream:  req.Stream,
 	}
 	if summary := c.currentReasoningSummary(); c.reasoningEffort != "" || summary != "" {
 		out.Reasoning = &responsesEffort{Effort: c.reasoningEffort, Summary: summary}

@@ -19,7 +19,7 @@ import (
 //	ask_always  — prompt on every call
 //	trust       — never prompt
 //
-// In a headless/benchmark run with no controlling terminal, ask_* falls back to
+// In a headless run with no controlling terminal, ask_* falls back to
 // block rather than hanging.
 const (
 	ConfirmBlock     = "block"

@@ -54,6 +54,51 @@ func TestLoadProjectInstructionsCustomPath(t *testing.T) {
 	}
 }
 
+// With no path configured, AGENTS.md is read only where there is no CLAUDE.md
+// with something in it, and a configured path never falls back to it.
+func TestLoadProjectInstructionsFallsBackToAgentsMD(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		files map[string]string
+		path  string // agent.project_instructions.path
+		want  string // the file read, empty for none
+	}{
+		{"only AGENTS.md", map[string]string{"AGENTS.md": "agents"}, "", "AGENTS.md"},
+		{"both", map[string]string{"AGENTS.md": "agents", "CLAUDE.md": "claude"}, "", "CLAUDE.md"},
+		{"empty CLAUDE.md", map[string]string{"AGENTS.md": "agents", "CLAUDE.md": " \n"}, "", "AGENTS.md"},
+		{"both empty", map[string]string{"AGENTS.md": "", "CLAUDE.md": ""}, "", ""},
+		{"neither", nil, "", ""},
+		{"CLAUDE.md configured and missing", map[string]string{"AGENTS.md": "agents"}, "CLAUDE.md", ""},
+		{"another file configured and missing", map[string]string{"AGENTS.md": "agents", "CLAUDE.md": "claude"}, "RULES.md", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, content := range c.files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg := &config.Config{}
+			cfg.Agent.ProjectInstructions.Path = c.path
+
+			inst, err := LoadProjectInstructions(cfg, dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			if inst != nil {
+				got = filepath.Base(inst.Path)
+				if inst.Content != c.files[got] {
+					t.Errorf("content = %q, want that of %s", inst.Content, got)
+				}
+			}
+			if got != c.want {
+				t.Errorf("read %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 func TestLoadProjectInstructionsDisabled(t *testing.T) {
 	tmpDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(tmpDir, "CLAUDE.md"), []byte("Do not load."), 0644); err != nil {

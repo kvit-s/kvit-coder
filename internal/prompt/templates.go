@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"log"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"text/template"
@@ -327,22 +326,4 @@ type TemplateConfig struct {
 
 	// HotReload enables template reloading (dev mode)
 	HotReload bool
-}
-
-// CreateTemplatesDir creates the prompts directory structure for custom templates.
-func CreateTemplatesDir(baseDir string) error {
-	dirs := []string{
-		filepath.Join(baseDir, "prompts"),
-		filepath.Join(baseDir, "prompts", "sections"),
-		filepath.Join(baseDir, "prompts", "sections", "examples"),
-		filepath.Join(baseDir, "prompts", "tools"),
-	}
-
-	for _, dir := range dirs {
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			return fmt.Errorf("create %s: %w", dir, err)
-		}
-	}
-
-	return nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -73,7 +74,7 @@ func TestShellTool_InterpreterOneLiners(t *testing.T) {
 		t.Errorf("Expected python3 -c to run under the strong profile, got %v", err)
 	}
 
-	// With AllowInterpreters (thinkbench): permitted on either profile.
+	// With AllowInterpreters: permitted on either profile.
 	cfg := newWeakTestConfig()
 	cfg.Tools.Shell.AllowInterpreters = true
 	allowed := NewShellTool(cfg, 10*time.Second, tempMgr)
@@ -139,7 +140,7 @@ func TestShellTool_WordBoundaryBlocks(t *testing.T) {
 		t.Error("eval should need permission on the weak profile, but was allowed")
 	}
 
-	// With AllowInterpreters (thinkbench), the eval builtin is permitted (it's
+	// With AllowInterpreters, the eval builtin is permitted (it's
 	// sandboxed and the token appears in coding tasks), but su/nc/ncat stay blocked.
 	cfg := newTestConfig()
 	cfg.Tools.Shell.AllowInterpreters = true
@@ -396,5 +397,34 @@ func TestShellCallsThatOnlyReadAreNotChanges(t *testing.T) {
 		if !Mutates(tool) {
 			t.Errorf("%s: running a shell command no longer owes a report", tool.Name())
 		}
+	}
+}
+
+// A command does not get the variables the models' keys are read from, and
+// gets everything else, PWD included.
+func TestShellAdvancedTool_HidesModelKeys(t *testing.T) {
+	t.Setenv("KVIT_TEST_MODEL_KEY", "secret")
+	t.Setenv("KVIT_TEST_OTHER", "passed on")
+	tempMgr := NewTempFileManager(os.TempDir())
+	defer tempMgr.CleanupAll()
+	cfg := newTestConfig()
+	cfg.LLM.APIKeyEnv = "KVIT_TEST_MODEL_KEY"
+	dir := t.TempDir()
+
+	run := func() string {
+		t.Helper()
+		cmd := NewShellAdvancedTool(cfg, 10*time.Second, tempMgr).buildCommand(`echo "[$KVIT_TEST_MODEL_KEY][$KVIT_TEST_OTHER]"; pwd`, dir)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	if out := run(); !strings.HasPrefix(out, "[][passed on]\n") || !strings.Contains(out, filepath.Base(dir)) {
+		t.Errorf("output = %q", out)
+	}
+	cfg.Tools.Shell.ExposeModelKeys = true
+	if out := run(); !strings.HasPrefix(out, "[secret][passed on]\n") {
+		t.Errorf("with expose_model_keys, output = %q", out)
 	}
 }

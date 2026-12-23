@@ -191,6 +191,22 @@ that differ only by suffix, so `mkfs.*` is `mkfs.ext4`, `mkfs.xfs` and the rest.
 Setting `allowed_commands` still makes everything else a denial, and a grant can
 never open something that is refused outright.
 
+### The keys commands do not get
+
+A command the model runs, with `Shell` or in the background, starts without
+the environment variables the configured models read their API keys from: every
+`api_key_env` in `llm:`, `models:` and `models.yaml`. A script that prints its
+environment therefore does not put a key in the conversation. Other variables,
+the web search key among them, are passed on as they are, and so is everything
+to the servers under `mcp:`, which are programs you chose.
+
+This prevents accidents and is not a barrier: a command can still read
+`~/.kvit-coder/credentials.json`, or a variable that has the same key under
+another name. When a command needs the key, such as a project's own tests
+calling the same provider, set `tools.shell.expose_model_keys: true`. A
+`kvit-coder` started by a command finds a key saved with `:keys` or
+`kvit-coder auth login` without it.
+
 ## Background processes
 
 With `tools.procs.enabled`, a command can outlive the turn's iterations (and, if persistent, the turn itself):
@@ -261,4 +277,4 @@ With a terminal the call waits as long as it takes. With no terminal it waits
 `tools.question.timeout` seconds for an answer dropped in the session inbox
 (`kvit-coder steer` writes there), then tells the model to proceed on its own
 judgement and say what it assumed. The default of zero falls back at once, so a
-benchmark or scripted run never hangs on a question.
+scripted run never hangs on a question.

@@ -50,21 +50,15 @@ func (g *gateStubRunner) gateFor(desc string) chan struct{} {
 }
 
 func (g *gateStubRunner) releaseDesc(desc string) {
+	// The channel gateFor returns is the one a child waits on, whether the
+	// child has reached it yet or not.
+	ch := g.gateFor(desc)
 	g.mu.Lock()
-	ch, ok := g.release[desc]
-	g.mu.Unlock()
-	if ok {
-		select {
-		case <-ch: // already closed
-		default:
-			close(ch)
-		}
-	} else {
-		g.mu.Lock()
-		ch = make(chan struct{})
+	defer g.mu.Unlock()
+	select {
+	case <-ch: // already closed
+	default:
 		close(ch)
-		g.release[desc] = ch
-		g.mu.Unlock()
 	}
 }
 
@@ -291,8 +285,9 @@ func TestSubagentSiblingFailureIsolated(t *testing.T) {
 			t.Errorf("%s stats %+v, want folded child ledger on collect", desc, out.ChildStats())
 		}
 	}
+	// Nothing holds task C back, but its goroutine may not have run yet.
 	_, err := reg.Get("Subagent.output").Call(context.Background(),
-		mustJSON(map[string]any{"handle": handles["task C"]}))
+		mustJSON(map[string]any{"handle": handles["task C"], "wait": true, "timeout_s": 30}))
 	if err == nil {
 		t.Fatal("failed child collected without error")
 	}

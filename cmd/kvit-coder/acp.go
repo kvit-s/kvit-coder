@@ -754,7 +754,7 @@ func (a *acpAgent) wake(s *acpSession) {
 // ---- configuration options -------------------------------------------------
 
 func (a *acpAgent) loadConfig() (*config.Config, error) {
-	path, _, err := config.ResolveNamed(a.opts.ConfigPath, config.DefaultConfigName)
+	path, _, err := config.ResolvePath(a.opts.ConfigPath)
 	if err != nil {
 		return nil, err
 	}
@@ -1235,7 +1235,6 @@ func (a *acpAgent) runPrompt(ctx context.Context, s *acpSession, text string, im
 		Writer:      writer,
 		LogFile:     a.opts.LogFile,
 		ConfigPath:  a.opts.ConfigPath,
-		ConfigName:  config.DefaultConfigName,
 		ModelRef:    model,
 		Effort:      effort,
 		SessionName: s.id,
@@ -1303,6 +1302,11 @@ func (a *acpAgent) runPrompt(ctx context.Context, s *acpSession, text string, im
 	instructions, err := repl.LoadProjectInstructions(turn.cfg, cwd)
 	if err != nil {
 		return nil, err
+	}
+	if instructions != nil {
+		for _, skipped := range instructions.Skipped {
+			writer.Warn("project instructions: " + skipped)
+		}
 	}
 
 	result, err := repl.RunTurn(turn.runCtx, turn.runner, writer, turn.cfg, turn.systemPrompt, text, false, turn.sess, instructions, prompted, r.observe)

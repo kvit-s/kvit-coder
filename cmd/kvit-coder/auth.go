@@ -125,7 +125,7 @@ func authTarget(f authFlags, stderr io.Writer) (authstatus.Target, error) {
 	if f.provider != "" {
 		return providerTarget(f, stderr)
 	}
-	path, note, err := config.ResolveNamed(f.configPath, config.DefaultConfigName)
+	path, note, err := config.ResolvePath(f.configPath)
 	if note != "" {
 		fmt.Fprintln(stderr, note)
 	}
@@ -180,7 +180,7 @@ func providerTarget(f authFlags, stderr io.Writer) (authstatus.Target, error) {
 		return authstatus.Target{}, err
 	}
 	cfg := &config.Config{}
-	if path, note, err := config.ResolveNamed(f.configPath, config.DefaultConfigName); err == nil {
+	if path, note, err := config.ResolvePath(f.configPath); err == nil {
 		if note != "" {
 			fmt.Fprintln(stderr, note)
 		}

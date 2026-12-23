@@ -562,68 +562,6 @@ func (b *BaseEditTool) StreamingLineReplace(fullPath string, startLine, endLine 
 	return nil
 }
 
-// StreamingSearchInRange searches for text within a specific line range
-// Returns the matched content's start/end line numbers within the range
-func StreamingSearchInRange(fullPath string, search string, startLine, endLine int) (matchStartLine, matchEndLine int, found bool, err error) {
-	file, err := os.Open(fullPath)
-	if err != nil {
-		return 0, 0, false, err
-	}
-	defer file.Close()
-
-	reader := bufio.NewReader(file)
-	lineNum := 0
-
-	// Collect lines in range for searching
-	var rangeContent strings.Builder
-	var lineStarts []int // byte offset where each line starts in rangeContent
-
-	for {
-		line, err := reader.ReadString('\n')
-		if err != nil && err != io.EOF {
-			return 0, 0, false, err
-		}
-
-		if len(line) > 0 {
-			lineNum++
-			if lineNum >= startLine && lineNum <= endLine {
-				lineStarts = append(lineStarts, rangeContent.Len())
-				rangeContent.WriteString(line)
-			}
-			if lineNum > endLine {
-				break
-			}
-		}
-
-		if err == io.EOF {
-			break
-		}
-	}
-
-	content := rangeContent.String()
-
-	// Search with normalization
-	fuzzyThreshold := 0.8 // Default threshold
-	matchStart, matchEnd, _, matchFound := MatchWithNormalization(content, search, fuzzyThreshold, false)
-	if !matchFound {
-		return 0, 0, false, nil
-	}
-
-	// Convert byte positions to line numbers
-	matchStartLine = startLine
-	matchEndLine = startLine
-	for i, offset := range lineStarts {
-		if offset <= matchStart {
-			matchStartLine = startLine + i
-		}
-		if offset < matchEnd {
-			matchEndLine = startLine + i
-		}
-	}
-
-	return matchStartLine, matchEndLine, true, nil
-}
-
 // GenerateStreamingDiff generates a diff by reading only the affected line range
 // This avoids loading the entire file for diff generation
 func GenerateStreamingDiff(fullPath, path string, startLine, endLine int, oldLines, newText string) (string, error) {

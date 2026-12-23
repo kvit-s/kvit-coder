@@ -182,8 +182,8 @@ func TestRootAndHomeDeletion(t *testing.T) {
 	}
 }
 
-// TestAllowInterpreters lifts the one-liner and eval rules, as the benchmark
-// harnesses need, without lifting anything else.
+// TestAllowInterpreters lifts the one-liner and eval rules without lifting
+// anything else.
 func TestAllowInterpreters(t *testing.T) {
 	p := testPolicy(Options{AllowInterpreters: true})
 	for _, command := range []string{

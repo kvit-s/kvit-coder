@@ -96,7 +96,6 @@ See `internal/session/session.go` for the authoritative version of this.
 |---|---:|---|
 | `internal/tools` | 12,700 | Tool implementations: read, three edit modes, write, search, shell, batch, question, background processes |
 | `internal/office` | 9,900 | Word, Excel and PowerPoint to Markdown for Read. Copied from docstomd-go; see below |
-| `internal/benchmark` | 5,300 | Three benchmark harnesses. Reached only through `cmd/kvit-coder` flags; see `docs/bench-refactor.md` for the plan to split it out |
 | `internal/agent` | 2,600 | The run loop, plus the weak-model machinery: loop detection, backtracking, anomaly interrogation |
 | `internal/mcp` | 1,600 | Model Context Protocol client, stdio and HTTP transports |
 | `internal/safety` | 1,550 | Path-safety modes and their `/dev/tty` prompting |
@@ -200,21 +199,12 @@ compaction record count messages the way `Load()` returns them.
 `tools.NormalizeAndValidatePath`, not `strings.HasPrefix`, or
 `/home/x/project-notes` counts as inside `/home/x/project`.
 
-**Benchmark outputs are untracked and must stay that way.** A run writes
-timestamped reports and full transcripts into `benchmarks/`. They were 49 MB of
-search noise before September 2026. `.gitignore` covers the patterns; do not
-add them back.
-
 **`internal/office` is copied code.** Apart from `office.go` and
 `model/log.go`, it is docstomd-go's office converters (MIT, notices in
 `NOTICE.md`), kept close to upstream so a newer version can be copied over
 it. `office.go` lists the commit and the few changes made; a fix inside the
 copied packages has to be added to that list or it will be lost on the next
 update.
-
-**`benchmarks/thinkbench/suite/` is vendored third-party data** (Thinkwright,
-Apache-2.0). Its graders and reference solutions must stay physically separate
-from any workspace the model can read, or thinkbench scores nothing.
 
 ## Documents
 
@@ -237,7 +227,7 @@ edit machinery as though it were the main path; it is not.
 
 Commit messages are lowercase and say what changed and why, usually with an area
 prefix: `llm: talk to endpoints that only serve the Responses API`,
-`benchmarks: keep the inputs, stop tracking the outputs`. Body paragraphs say
+`tools: read word, excel and powerpoint files as markdown`. Body paragraphs say
 why the change was made; the diff already shows what changed.
 
 Commit on `main`. This repository keeps a linear history and does not use topic

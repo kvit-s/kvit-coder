@@ -28,12 +28,6 @@ const ConfigPathEnv = "KVIT_CODER_CONFIG"
 // The second return value is a note for the user about a candidate that was
 // passed over — empty when there is nothing to say.
 func ResolvePath(explicit string) (string, string, error) {
-	return ResolveNamed(explicit, DefaultConfigName)
-}
-
-// ResolveNamed is ResolvePath for a config file under some other name, which is
-// what the benchmark modes use when they look for config-<suffix>.yaml.
-func ResolveNamed(explicit, name string) (string, string, error) {
 	if explicit != "" {
 		return explicit, "", nil
 	}
@@ -47,9 +41,9 @@ func ResolveNamed(explicit, name string) (string, string, error) {
 	)
 
 	if cwd, err := os.Getwd(); err == nil {
-		candidate := filepath.Join(cwd, name)
+		candidate := filepath.Join(cwd, DefaultConfigName)
 		tried = append(tried, candidate)
-		exists, ours := inspectCandidate(candidate, name)
+		exists, ours := inspectCandidate(candidate)
 		switch {
 		case exists && ours:
 			return candidate, "", nil
@@ -62,7 +56,7 @@ func ResolveNamed(explicit, name string) (string, string, error) {
 	}
 
 	if home, err := os.UserHomeDir(); err == nil {
-		candidate := filepath.Join(home, ".kvit-coder", name)
+		candidate := filepath.Join(home, ".kvit-coder", DefaultConfigName)
 		tried = append(tried, candidate)
 		if isFile(candidate) {
 			return candidate, note, nil
@@ -75,7 +69,7 @@ func ResolveNamed(explicit, name string) (string, string, error) {
 		if real, err := filepath.EvalSymlinks(exe); err == nil {
 			exe = real
 		}
-		candidate := filepath.Join(filepath.Dir(exe), name)
+		candidate := filepath.Join(filepath.Dir(exe), DefaultConfigName)
 		tried = append(tried, candidate)
 		if isFile(candidate) {
 			return candidate, note, nil
@@ -86,17 +80,12 @@ func ResolveNamed(explicit, name string) (string, string, error) {
 		strings.Join(tried, ", "), ConfigPathEnv)
 }
 
-// inspectCandidate reports whether the file is there and, for a file named
-// config.yaml, whether it is a kvit-coder configuration rather than some other
-// program's file of the same name. A config under any other name is taken at
-// face value.
-func inspectCandidate(path, name string) (exists, ours bool) {
+// inspectCandidate reports whether the file is there and whether it is a
+// kvit-coder configuration rather than some other program's config.yaml.
+func inspectCandidate(path string) (exists, ours bool) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return false, false
-	}
-	if name != DefaultConfigName {
-		return true, true
 	}
 	var top map[string]yaml.Node
 	if err := yaml.Unmarshal(data, &top); err != nil {

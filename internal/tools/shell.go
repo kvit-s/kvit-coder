@@ -426,8 +426,6 @@ func (t *ShellAdvancedTool) executeCommand(ctx context.Context, command, workDir
 	defer outputBuf.Close()
 
 	// Execute command with process group for proper cleanup.
-	// Optionally wrap in an OS sandbox (ExecPrefix) and/or override the child
-	// environment (InjectEnv) — used by the thinkbench harness for uv + bwrap.
 	cmd := t.buildCommand(command, workDir)
 	// Under verbose output the command's stream also goes to the terminal as it
 	// arrives, so a long build is something to watch rather than a cursor that
@@ -519,13 +517,9 @@ func (t *ShellAdvancedTool) executeCommand(ctx context.Context, command, workDir
 	}, nil
 }
 
-// buildCommand constructs the *exec.Cmd for a shell command, applying the
-// optional ExecPrefix wrapper (OS sandbox) and InjectEnv environment override
-// configured for the thinkbench harness. With no prefix/env configured this is
-// equivalent to exec.Command("sh", "-c", command) with the parent environment.
+// buildCommand constructs the *exec.Cmd for a shell command: sh -c command in
+// workDir, with the parent environment less the models' API keys.
 func (t *ShellAdvancedTool) buildCommand(command, workDir string) *exec.Cmd {
-	prefix := t.cfg.Tools.Shell.ExecPrefix
-
 	// The agent's shell is sh everywhere: on Windows this resolves to Git for
 	// Windows' sh.exe (PATH plus the standard install locations), failing
 	// fast with a message naming Git for Windows when none is found.
@@ -534,23 +528,11 @@ func (t *ShellAdvancedTool) buildCommand(command, workDir string) *exec.Cmd {
 		shell = "sh"
 	}
 
-	var cmd *exec.Cmd
-	if len(prefix) > 0 {
-		// Substitute {workdir} in any prefix arg (e.g. bwrap --chdir {workdir}).
-		args := make([]string, 0, len(prefix)+3)
-		for _, a := range prefix {
-			args = append(args, strings.ReplaceAll(a, "{workdir}", workDir))
-		}
-		args = append(args, shell, "-c", command)
-		cmd = exec.Command(args[0], args[1:]...)
-	} else {
-		cmd = exec.Command(shell, "-c", command)
-	}
+	cmd := exec.Command(shell, "-c", command)
 	cmd.Dir = workDir
 
-	if injected := t.cfg.Tools.Shell.InjectEnv; len(injected) > 0 {
-		cmd.Env = append(os.Environ(), injected...)
-	}
+	// The parent environment without the models' API keys.
+	cmd.Env = procutil.WithoutEnv(cmd.Environ(), t.cfg.HiddenCommandEnv())
 	// On Windows, sh.exe needs its own programs put on PATH; elsewhere this
 	// leaves the environment alone.
 	cmd.Env = procutil.ShellEnv(shell, cmd.Env)

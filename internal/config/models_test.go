@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -513,5 +514,58 @@ models:
 	cfg.ApplyModel(cfg.Models[1], "high") // then the one -m selected
 	if cfg.LLM.EffortField != "" {
 		t.Errorf("EffortField = %q after switching to an entry that names none, want the file's empty default", cfg.LLM.EffortField)
+	}
+}
+
+// Every variable a configured model reads its key from is hidden from
+// commands: the llm: block's, which the selected entry's overwrites, and the
+// other entries'.
+func TestHiddenCommandEnv(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	write := func(extra string) *Config {
+		t.Helper()
+		body := "llm:\n  api_key_env: FILE_KEY\nmodels:\n" +
+			"  - {id: a, model: a, base_url: https://a.example/v1, api_key_env: SHARED_KEY}\n" +
+			"  - {id: b, model: b, base_url: https://b.example/v1, api_key_env: SHARED_KEY}\n" +
+			"  - {id: c, model: c, base_url: http://c.example/v1}\n" +
+			"  - {id: d, model: d, base_url: https://d.example/v1, api_key_env: OTHER_KEY}\n" + extra
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	cfg := write("")
+	cfg.ApplyModel(cfg.Models[2], "")
+	got := cfg.HiddenCommandEnv()
+	slices.Sort(got)
+	if want := []string{"FILE_KEY", "OTHER_KEY", "SHARED_KEY"}; !slices.Equal(got, want) {
+		t.Errorf("hidden = %q, want %q", got, want)
+	}
+	if got := write("tools:\n  shell:\n    expose_model_keys: true\n").HiddenCommandEnv(); len(got) != 0 {
+		t.Errorf("with expose_model_keys, hidden = %q", got)
+	}
+}
+
+func TestStreamReplies(t *testing.T) {
+	cfg := &Config{}
+	yes, no := true, false
+	for _, tc := range []struct {
+		set  *bool
+		url  string
+		want bool
+	}{
+		{nil, "https://api.example/v1", true},
+		{nil, "http://localhost:8080/v1", false},
+		{&yes, "http://localhost:8080/v1", true},
+		{&no, "https://api.example/v1", false},
+	} {
+		cfg.LLM.Stream = tc.set
+		if got := cfg.StreamReplies(tc.url); got != tc.want {
+			t.Errorf("StreamReplies(%q) = %v, want %v", tc.url, got, tc.want)
+		}
 	}
 }

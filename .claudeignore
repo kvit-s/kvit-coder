@@ -1,10 +1,2 @@
-# Benchmark run outputs and runtime directories
-benchmarks/.kvit-coder-benchmark/
-benchmarks/thinkbench/runs/
-benchmarks/thinkbench/results/
+# Python environment left by the removed benchmarks
 benchmarks/thinkbench/.uv/
-benchmarks/terminal-*.txt
-benchmarks/haystacks/*.txt
-
-# Vendored third-party task suite (Apache-2.0, see thinkbench/suite/NOTICE)
-benchmarks/thinkbench/suite/

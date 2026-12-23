@@ -123,8 +123,8 @@ func (r *Runner) handleLLMError(ctx context.Context, err error, state *runState,
 		return result, nil
 	}
 
-	// A deadline on the run context is the caller's own time budget expiring
-	// (thinkbench's timeout_per_run, say), not a fault of the model endpoint.
+	// A deadline on the run context is the caller's own time budget expiring,
+	// not a fault of the model endpoint.
 	// The bare error text is "context deadline exceeded", which reads like a
 	// network failure, so say where it came from and how long the call had run.
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {

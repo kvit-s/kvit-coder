@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -102,6 +103,36 @@ func (c *Config) CheckPathPermission(path string, accessType AccessType) (Permis
 		}
 		return PermissionDenied, fmt.Errorf("path outside workspace")
 	}
+}
+
+// ReadableWithoutAsking reports whether a file is in the workspace or in a path
+// the config allows, and in none it denies. Symbolic links are followed first,
+// so a link inside the workspace does not make what it points at readable.
+// path_safety_mode is left out of it, "allow" included: this is for a file read
+// before the model has asked for anything.
+func (c *Config) ReadableWithoutAsking(path string) bool {
+	real := func(p string) string {
+		abs, err := filepath.Abs(ExpandHome(p))
+		if err != nil {
+			return p
+		}
+		if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+			return resolved
+		}
+		return abs
+	}
+	target := real(path)
+	for _, denied := range c.Workspace.DeniedPaths {
+		if pathWithin(real(denied), target) {
+			return false
+		}
+	}
+	for _, allowed := range slices.Concat([]string{c.Workspace.Root}, c.Workspace.AllowedPaths, c.Workspace.AllowedReadPaths) {
+		if pathWithin(real(allowed), target) {
+			return true
+		}
+	}
+	return false
 }
 
 // pathWithin reports whether child is parent itself or sits underneath it.

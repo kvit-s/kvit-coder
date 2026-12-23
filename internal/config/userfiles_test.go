@@ -20,11 +20,11 @@ func useHome(t *testing.T) string {
 }
 
 // loadConfig writes body as a config file in its own directory and loads it.
-func loadConfig(t *testing.T, body string, opts LoadOptions) (*Config, error) {
+func loadConfig(t *testing.T, body string) (*Config, error) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	writeFile(t, path, body)
-	return LoadWith(path, opts)
+	return Load(path)
 }
 
 func modelIDs(cfg *Config) []string {
@@ -62,7 +62,7 @@ func TestLoadAppendsSavedModels(t *testing.T) {
 	dir := useHome(t)
 	writeFile(t, filepath.Join(dir, SavedModelsName), savedRows)
 
-	cfg, err := loadConfig(t, twoRowConfig, LoadOptions{})
+	cfg, err := loadConfig(t, twoRowConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestLoadKeepsLLMRowBeforeSavedModels(t *testing.T) {
 llm:
   base_url: http://localhost:8080/v1
   model: local-model
-`, LoadOptions{})
+`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestLoadSavedModelsAlone(t *testing.T) {
 	dir := useHome(t)
 	writeFile(t, filepath.Join(dir, SavedModelsName), savedRows)
 
-	cfg, err := loadConfig(t, "llm:\n  request_timeout: 300\n", LoadOptions{})
+	cfg, err := loadConfig(t, "llm:\n  request_timeout: 300\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,29 +127,12 @@ func TestLoadDefaultModelNamesSavedRow(t *testing.T) {
 	dir := useHome(t)
 	writeFile(t, filepath.Join(dir, SavedModelsName), savedRows)
 
-	cfg, err := loadConfig(t, twoRowConfig+"default_model: c\n", LoadOptions{})
+	cfg, err := loadConfig(t, twoRowConfig+"default_model: c\n")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if idx := cfg.DefaultModelIndex(); idx != 2 {
 		t.Errorf("DefaultModelIndex = %d, want 2 (row c from models.yaml)", idx)
-	}
-}
-
-// TestLoadSkipSavedModels: the benchmark modes load without the saved rows.
-func TestLoadSkipSavedModels(t *testing.T) {
-	dir := useHome(t)
-	writeFile(t, filepath.Join(dir, SavedModelsName), savedRows)
-
-	cfg, err := loadConfig(t, twoRowConfig, LoadOptions{SkipSavedModels: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := modelIDs(cfg), []string{"a", "b"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("model ids = %v, want %v", got, want)
-	}
-	if cfg.FromSavedModels(0) || cfg.FromSavedModels(1) {
-		t.Error("FromSavedModels true with the saved rows skipped")
 	}
 }
 
@@ -171,7 +154,7 @@ func TestLoadSavedModelsErrorsNameTheFile(t *testing.T) {
 			saved := filepath.Join(dir, SavedModelsName)
 			writeFile(t, saved, tc.saved)
 
-			_, err := loadConfig(t, twoRowConfig, LoadOptions{})
+			_, err := loadConfig(t, twoRowConfig)
 			if err == nil {
 				t.Fatal("Load accepted a broken models.yaml")
 			}
@@ -224,7 +207,7 @@ llm:
   base_url: https://example.invalid/v1
   model: m
   api_key_env: KVIT_TEST_LLM_KEY
-`, LoadOptions{})
+`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +224,7 @@ func TestLoadRejectsMalformedCredentials(t *testing.T) {
 	path := filepath.Join(dir, CredentialsName)
 	writeFile(t, path, `{"KVIT_TEST_LLM_KEY": `)
 
-	_, err := loadConfig(t, twoRowConfig, LoadOptions{})
+	_, err := loadConfig(t, twoRowConfig)
 	if err == nil || !strings.Contains(err.Error(), path) {
 		t.Fatalf("error = %v, want one naming %s", err, path)
 	}
@@ -353,7 +336,7 @@ func TestSaveCredential(t *testing.T) {
 func TestLoadDropsExamplePlaceholder(t *testing.T) {
 	dir := useHome(t)
 	seeded := "llm:\n  base_url: \"http://localhost:8080/v1\"\n  model: \"your-model\"\n  api_key_env: \"OPENAI_API_KEY\"\n"
-	cfg, err := loadConfig(t, seeded, LoadOptions{})
+	cfg, err := loadConfig(t, seeded)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,14 +344,14 @@ func TestLoadDropsExamplePlaceholder(t *testing.T) {
 		t.Errorf("LLM.Model = %q, want the placeholder dropped", cfg.LLM.Model)
 	}
 	writeFile(t, filepath.Join(dir, SavedModelsName), savedRows)
-	cfg, err = loadConfig(t, seeded, LoadOptions{})
+	cfg, err = loadConfig(t, seeded)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got, want := modelIDs(cfg), []string{"c", "B"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("model ids = %v, want %v", got, want)
 	}
-	cfg, err = loadConfig(t, "llm:\n  base_url: \"http://localhost:9000/v1\"\n  model: \"your-model\"\n", LoadOptions{})
+	cfg, err = loadConfig(t, "llm:\n  base_url: \"http://localhost:9000/v1\"\n  model: \"your-model\"\n")
 	if err != nil || cfg.LLM.Model != "your-model" {
 		t.Errorf("a your-model at another address was dropped: %v %q", err, cfg.LLM.Model)
 	}
@@ -380,7 +363,7 @@ func TestLoadSavedToolsTurnWebOn(t *testing.T) {
 	dir := useHome(t)
 	writeFile(t, filepath.Join(dir, SavedToolsName), "web:\n  search:\n    enabled: true\n  fetch:\n    enabled: true\n")
 
-	cfg, err := loadConfig(t, twoRowConfig, LoadOptions{})
+	cfg, err := loadConfig(t, twoRowConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,14 +373,6 @@ func TestLoadSavedToolsTurnWebOn(t *testing.T) {
 	if search, fetch := cfg.WebSetInConfig(); search || fetch {
 		t.Errorf("WebSetInConfig = %v %v for a config that sets neither", search, fetch)
 	}
-
-	cfg, err = loadConfig(t, twoRowConfig, LoadOptions{SkipSavedTools: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Tools.Web.Search.Enabled || cfg.Tools.Web.Fetch.Enabled {
-		t.Error("tools.yaml was applied with SkipSavedTools")
-	}
 }
 
 // TestLoadConfigWebSettingWins: an enabled: written in config.yaml, true or
@@ -406,7 +381,7 @@ func TestLoadConfigWebSettingWins(t *testing.T) {
 	dir := useHome(t)
 	writeFile(t, filepath.Join(dir, SavedToolsName), "web:\n  search:\n    enabled: true\n  fetch:\n    enabled: false\n")
 
-	cfg, err := loadConfig(t, twoRowConfig+"tools:\n  web:\n    search:\n      enabled: false\n", LoadOptions{})
+	cfg, err := loadConfig(t, twoRowConfig+"tools:\n  web:\n    search:\n      enabled: false\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,7 +392,7 @@ func TestLoadConfigWebSettingWins(t *testing.T) {
 		t.Errorf("WebSetInConfig = %v %v, want search only", search, fetch)
 	}
 
-	cfg, err = loadConfig(t, twoRowConfig+"tools:\n  web:\n    fetch:\n      enabled: true\n", LoadOptions{})
+	cfg, err = loadConfig(t, twoRowConfig+"tools:\n  web:\n    fetch:\n      enabled: true\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -432,7 +407,7 @@ func TestLoadConfigWebSettingWins(t *testing.T) {
 func TestLoadSavedToolsErrorsNameTheFile(t *testing.T) {
 	dir := useHome(t)
 	writeFile(t, filepath.Join(dir, SavedToolsName), "web:\n  search:\n    enabled: true\n    count: 9\n")
-	_, err := loadConfig(t, twoRowConfig, LoadOptions{})
+	_, err := loadConfig(t, twoRowConfig)
 	if err == nil || !strings.Contains(err.Error(), SavedToolsName) {
 		t.Fatalf("error = %v, want one naming %s", err, SavedToolsName)
 	}
@@ -459,7 +434,7 @@ func TestSaveWebTools(t *testing.T) {
 	if err := SaveWebTools(&off, nil); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := loadConfig(t, twoRowConfig, LoadOptions{})
+	cfg, err := loadConfig(t, twoRowConfig)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -73,9 +73,3 @@ func ApplyLineEdit(content string, startLine, endLine int, newText string) (stri
 
 	return newContent, startLine, editEndLine, nil
 }
-
-// CreateNewFileContent creates content for a new file.
-// For new files, ignores line numbers and just uses the newText as content.
-func CreateNewFileContent(newText string) string {
-	return newText
-}

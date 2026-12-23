@@ -11,14 +11,6 @@ type BacktrackConfig struct {
 	InjectUserMessage bool // On limit reached: backtrack + inject user message instead of error-in-history
 }
 
-// DefaultBacktrackConfig returns the default backtrack configuration
-func DefaultBacktrackConfig() BacktrackConfig {
-	return BacktrackConfig{
-		Enabled:    true,
-		MaxRetries: 5,
-	}
-}
-
 // DiscardedStats tracks costs for discarded (backtracked) requests
 type DiscardedStats struct {
 	TotalPromptTokens     int

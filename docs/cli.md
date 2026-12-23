@@ -18,7 +18,7 @@ are for; this file is the reference.
 | `-model <name>` | Override model: a row of the config's `models:` or `models.yaml` by number, id, name or model id, with `:effort` after it if wanted (`glm-5.3-go:max`). An id that only a hosted provider offers, as [`kvit-coder acp`](#kvit-coder-acp) lists them (`deepseek-v4.1-flash-go`), adds that model's row to `models.yaml` first | from config |
 | `-base-url <url>` | Override LLM endpoint | from config |
 | `-agent-file <path>` | Append file content to system prompt | - |
-| `--project-instructions <path>` | Read this file as the [project instructions](mcp.md#project-instructions) for this run, in place of `CLAUDE.md` in the launch directory. A relative path resolves from the launch directory; a file that does not exist ends the run with exit status 1 | `agent.project_instructions.path` |
+| `--project-instructions <path>` | Read this file as the [project instructions](mcp.md#project-instructions) for this run, in place of `CLAUDE.md` or `AGENTS.md` in the launch directory. A relative path resolves from the launch directory; a file that does not exist ends the run with exit status 1 | `agent.project_instructions.path` |
 | `--no-project-instructions` | Load no project instructions file for this run, whatever the config says | false |
 | `-log <path>` | Log file (empty to disable) | `~/.kvit-coder/logs/kvit-coder.log` (`%USERPROFILE%\.kvit-coder\logs\kvit-coder.log` on Windows) |
 | `--json` | Structured JSON output to stderr | false |
@@ -69,7 +69,7 @@ ended: failed (llm call failed: API error 401: ...)
 | `answer` | The model replied without a tool call, and the reply reads as its answer | 0 |
 | `report` | The model called the tool that ends the turn: `Report` under `--structured` (`ended: report`), `Finish` under `--until-done` (`ended: report (Finish)`) | 0 |
 | `cancelled` | The turn was stopped by ctrl-c, a signal, or `session/cancel` | 0 |
-| `timed-out` | The run's own time budget expired (benchmark runs) | 0 |
+| `timed-out` | The run's own time budget expired. No option sets such a budget now | 0 |
 | `failed` | A model call failed, or the endpoint answered with nothing usable | 1 |
 | `unfinished` | The model stopped making tool calls before the work was done, and kept stopping after being told to go on | 3 |
 | `tool-call-as-text` | As `unfinished`, where the last reply held a tool call written out as text, which nothing runs | 3 |

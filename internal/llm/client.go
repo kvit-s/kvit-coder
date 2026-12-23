@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -48,9 +49,10 @@ func ValidEffortField(f string) bool {
 	return f == "" || f == EffortFieldChatTemplateKwargs || f == EffortFieldReasoningEffort
 }
 
-// defaultRequestTimeout bounds one HTTP request end to end. Without it a
-// hung endpoint hangs the agent with no way out short of killing the process.
-// It has to cover a slow reasoning model's whole answer, so it is generous.
+// defaultRequestTimeout bounds one HTTP request (see WithTimeout). Without it
+// a hung endpoint hangs the agent with no way out short of killing the
+// process. For a reply asked for whole it has to cover a slow reasoning
+// model's whole answer, so it is generous.
 const defaultRequestTimeout = 10 * time.Minute
 
 // defaultMaxRetries is how many times a failed request is tried again before
@@ -89,6 +91,10 @@ type Client struct {
 	maxRetries int
 	// planUsageURL is where PlanUsage asks, "" for an endpoint with no plan.
 	planUsageURL string
+	// stream asks for replies as they are written; see WithStreaming.
+	stream bool
+	// streamRefused is set once the endpoint has refused a streamed request.
+	streamRefused atomic.Bool
 }
 
 // WithMaxRetries caps how many times a failed request is tried again, for a
@@ -164,8 +170,9 @@ func WithHeaders(headers map[string]string) Option {
 	}
 }
 
-// WithTimeout bounds one HTTP request end to end, overriding the default of
-// ten minutes. A non-positive value leaves the default in place.
+// WithTimeout bounds one HTTP request, overriding the default of ten minutes:
+// the whole of it, or, for a streamed reply (WithStreaming), how long the
+// endpoint may send nothing. A non-positive value leaves the default in place.
 func WithTimeout(d time.Duration) Option {
 	return func(c *Client) {
 		if d > 0 {
@@ -336,12 +343,10 @@ func (c *Client) chat(ctx context.Context, req ChatRequest) (*ChatResponse, erro
 	// attachments become content parts; text-only messages serialize exactly
 	// as before so the prompt cache keeps hitting. They are encoded as the
 	// request is sent rather than all at once (requestBody).
-	body, err := chatRequestBody(req)
-	if err != nil {
-		return nil, fmt.Errorf("marshal request: %w", err)
-	}
-
-	respBody, truncated, err := c.postJSON(ctx, "/chat/completions", body)
+	respBody, truncated, err := c.send(ctx, "/chat/completions", func(stream bool) (*requestBody, error) {
+		req.Stream = stream
+		return chatRequestBody(req)
+	}, func() streamedReply { return &chatStream{} })
 	if err != nil {
 		return nil, err
 	}
@@ -387,8 +392,9 @@ func bodyPreview(body []byte) string {
 // postJSON posts body to path under the client's base URL and returns the
 // response body, retrying network failures, 429s and 5xx with exponential
 // backoff. The second return value reports that the body was read only
-// partially, which the caller may want to repair before parsing.
-func (c *Client) postJSON(ctx context.Context, path string, body *requestBody) ([]byte, bool, error) {
+// partially, which the caller may want to repair before parsing. With a reply,
+// body asks for a stream, and each attempt collects its events in a new one.
+func (c *Client) postJSON(ctx context.Context, path string, body *requestBody, reply func() streamedReply) ([]byte, bool, error) {
 	// Retry configuration
 	maxRetries := c.maxRetries
 	baseDelay := 1 * time.Second
@@ -468,57 +474,42 @@ func (c *Client) postJSON(ctx context.Context, path string, body *requestBody) (
 			}
 		}
 
-		// Execute request
-		resp, err := c.client.Do(httpReq)
+		// Send it and read the whole answer
+		answer, err := c.exchange(httpReq, reply)
 		if err != nil {
-			lastErr = fmt.Errorf("execute request: %w", err)
+			// The endpoint ended the reply with an error that asking again
+			// would not change.
+			var refused *streamedError
+			if errors.As(err, &refused) {
+				return nil, false, err
+			}
+			lastErr = err
 			lastStatusCode = 0
 			if isRetryableError(0, err) && attempt < maxRetries {
 				continue // retry
 			}
 			return nil, false, lastErr
 		}
+		respBody := answer.body
 
-		// Read response body (do this once for all paths)
-		respBody, readErr := io.ReadAll(resp.Body)
-		resp.Body.Close()
-
-		// If we got an EOF error but have some data, try to use it anyway
-		// llama.cpp sometimes has Content-Length issues
-		if readErr != nil && readErr != io.EOF && readErr.Error() != "unexpected EOF" {
-			lastErr = fmt.Errorf("read response: %w", readErr)
-			if isRetryableError(resp.StatusCode, readErr) && attempt < maxRetries {
-				continue // retry
-			}
-			return nil, false, lastErr
-		}
-
-		if len(respBody) == 0 {
-			lastErr = fmt.Errorf("empty response body")
-			if isRetryableError(resp.StatusCode, lastErr) && attempt < maxRetries {
-				continue // retry
-			}
-			return nil, false, lastErr
-		}
-
-		lastStatusCode = resp.StatusCode
+		lastStatusCode = answer.status
 		lastRespBody = respBody
 
 		// Check status code - retry on retryable errors
-		if resp.StatusCode != http.StatusOK {
-			lastErr = c.statusError(resp.StatusCode, respBody)
+		if answer.status != http.StatusOK {
+			lastErr = c.statusError(answer.status, respBody)
 			// A 401 with an authorizer is a session token that expired between
 			// the exchange and this call. Refresh once and send again, without
 			// spending a retry or waiting out the backoff: the new token is
 			// ready immediately, and a second 401 is the account being refused.
-			if resp.StatusCode == http.StatusUnauthorized && c.auth != nil && authRetries < 1 {
+			if answer.status == http.StatusUnauthorized && c.auth != nil && authRetries < 1 {
 				authRetries++
 				c.auth.Invalidate()
 				attempt--
 				continue
 			}
 			// Don't retry on permanent 500 errors (validation, template errors)
-			if resp.StatusCode == 500 && isPermanent500Error(respBody) {
+			if answer.status == 500 && isPermanent500Error(respBody) {
 				return nil, false, lastErr
 			}
 			// A refusal that says to come back later than this loop would
@@ -527,18 +518,18 @@ func (c *Client) postJSON(ctx context.Context, path string, body *requestBody) (
 			// limit this way, with a Retry-After of hours or days, and the
 			// ladder would hold the turn for eight and a half minutes of
 			// refusals before failing it.
-			wait := retryAfter(resp.Header.Get("Retry-After"), time.Now())
+			wait := retryAfter(answer.header.Get("Retry-After"), time.Now())
 			if wait > maxDelay {
 				return nil, false, fmt.Errorf("%w (not retried: the endpoint asks to wait %s)", lastErr, wait.Round(time.Second))
 			}
 			lastRetryAfter = wait
-			if isRetryableError(resp.StatusCode, nil) && attempt < maxRetries {
+			if isRetryableError(answer.status, nil) && attempt < maxRetries {
 				continue // retry
 			}
 			return nil, false, lastErr
 		}
 
-		return respBody, readErr != nil, nil
+		return respBody, answer.truncated, nil
 	}
 
 	// All retries exhausted
@@ -546,6 +537,84 @@ func (c *Client) postJSON(ctx context.Context, path string, body *requestBody) (
 		return nil, false, fmt.Errorf("after %d retries: %w", maxRetries, lastErr)
 	}
 	return nil, false, fmt.Errorf("after %d retries: %w", maxRetries, c.statusError(lastStatusCode, lastRespBody))
+}
+
+// bodyEndWait is how long the end of a streamed body is waited for once the
+// reply in it is complete.
+const bodyEndWait = 250 * time.Millisecond
+
+// answer is what one attempt of a request came to.
+type answer struct {
+	status int
+	header http.Header
+	body   []byte
+	// truncated says the body was read only partially.
+	truncated bool
+}
+
+// exchange sends one attempt of a request and reads its answer to the end.
+// With a reply, a streamed answer is put back together through a new one of
+// them, and an error the endpoint sends in the stream is returned as the
+// status it stands for.
+func (c *Client) exchange(req *http.Request, reply func() streamedReply) (*answer, error) {
+	client, heard, release := c.client, func() {}, func() {}
+	parent := req.Context()
+	if reply != nil {
+		ctx, onData, stop := c.watch(parent)
+		defer stop()
+		// The same connections with no limit on the whole request: watch
+		// keeps the limits of a streamed one.
+		req, heard, release, client = req.WithContext(ctx), onData, stop, &http.Client{Transport: c.client.Transport}
+	}
+	// explain puts the limit that ended a streamed attempt in place of the
+	// "context canceled" it shows as.
+	explain := func(what string, err error) error {
+		if cause := context.Cause(req.Context()); cause != nil && parent.Err() == nil {
+			err = cause
+		}
+		return fmt.Errorf("%s: %w", what, err)
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, explain("execute request", err)
+	}
+	defer resp.Body.Close()
+	heard()
+	out := &answer{status: resp.StatusCode, header: resp.Header}
+
+	if reply != nil && resp.StatusCode == http.StatusOK && isEventStream(resp) {
+		out.body, err = readStream(heardReader{resp.Body, heard}, reply())
+		var refused *streamedError
+		switch {
+		case errors.As(err, &refused) && refused.status != 0:
+			out.status, out.body = refused.status, refused.body
+			return out, nil
+		case errors.As(err, &refused):
+			return nil, err
+		case err != nil:
+			return nil, explain("read response", err)
+		}
+		// The body's end follows the reply's last event. Reading it is what
+		// lets the connection serve the next request; an endpoint that does
+		// not send it soon is not waited for.
+		late := time.AfterFunc(bodyEndWait, release)
+		_, _ = io.Copy(io.Discard, resp.Body)
+		late.Stop()
+		return out, nil
+	}
+
+	out.body, err = io.ReadAll(heardReader{resp.Body, heard})
+	// If we got an EOF error but have some data, try to use it anyway
+	// llama.cpp sometimes has Content-Length issues
+	if err != nil && err != io.EOF && err.Error() != "unexpected EOF" {
+		return nil, explain("read response", err)
+	}
+	if len(out.body) == 0 {
+		return nil, fmt.Errorf("empty response body")
+	}
+	out.truncated = err != nil
+	return out, nil
 }
 
 // retryAfter reads a Retry-After header, in seconds or as an HTTP date, as

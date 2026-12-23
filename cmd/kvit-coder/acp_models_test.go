@@ -617,7 +617,6 @@ func TestModelFlagAddsAnOfferedModel(t *testing.T) {
 		Parent:      context.Background(),
 		Writer:      writer,
 		ConfigPath:  f.config,
-		ConfigName:  config.DefaultConfigName,
 		ModelRef:    "deepseek-v4.1-flash-go:max",
 		SessionName: "model-flag",
 		Workspace:   f.workspace,

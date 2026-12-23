@@ -93,24 +93,6 @@ func TestResolvePathSkipsForeignConfigYAML(t *testing.T) {
 	}
 }
 
-func TestResolveNamedTakesAnyBenchmarkConfigAtFaceValue(t *testing.T) {
-	work := t.TempDir()
-	t.Setenv(ConfigPathEnv, "")
-	t.Chdir(work)
-	bench := filepath.Join(work, "config-bench.yaml")
-	// No llm: section: a file named for a benchmark is not being confused
-	// with another program's, so it is used as it is.
-	writeFile(t, bench, "agent:\n  profile: strong\n")
-
-	got, _, err := ResolveNamed("", "config-bench.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != bench {
-		t.Errorf("got %q, want %q", got, bench)
-	}
-}
-
 func TestResolvePathReportsWhereItLooked(t *testing.T) {
 	home := t.TempDir()
 	work := t.TempDir()

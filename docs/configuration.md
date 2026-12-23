@@ -24,7 +24,7 @@ in the order Git Bash uses.
 
 The environment prompt block already prints `Platform: windows/amd64`; on
 Windows it also prints the resolved `Shell path: ... (POSIX sh via Git for
-Windows)` so transcripts say what ran. Benchmarks stay WSL/unix-only.
+Windows)` so transcripts say what ran.
 
 
 ## `llm`
@@ -45,14 +45,14 @@ describe the only model.
 | `reasoning_effort` | Thinking budget for a reasoning model (`minimal`, `low`, `medium`, `high`, `xhigh`) |
 | `effort_field` | Which field of a `chat_completions` request the effort travels in: `chat_template_kwargs` (default) or `reasoning_effort`. See below |
 | `reasoning_summary` | Readable text describing a reasoning model's thinking, `responses` backend only: `auto`, `concise` or `detailed`, or `off` to suppress it. Empty follows `merge_thinking` |
-| `request_timeout` | Seconds one request to the model may take before it is retried (default 600) |
+| `request_timeout` | Seconds the endpoint may send nothing before the request is retried (default 600). A streamed reply that keeps arriving is let finish, up to an hour. Where replies are not streamed (`stream`), it is the longest a whole request may take |
+| `stream` | `true` asks for replies as they are written, `false` for each one whole. Unset, replies from an `https://` endpoint are streamed and those from an `http://` one, usually a server on your own network, are not. See below |
 | `temperature` | Sampling temperature |
 | `max_output_tokens` | Max output tokens |
 | `context` | Max context size for display (0 = hide) |
 | `merge_thinking` | Merge the model's thinking into `content` (endpoints spell it `reasoning_content` or `reasoning`; both are read) |
 | `verbose` | Tool output verbosity (0 = off, N = show up to N lines) |
 | `generation_stats` | Ask the endpoint for per-request cost and native token counts (OpenRouter only; default false) |
-| `benchmark_cmd` | External command for benchmarks (`{prompt}` placeholder) |
 
 **Endpoints that only serve `/responses`.** Some hosted models are offered only
 through OpenAI's Responses API and answer `/chat/completions` with an error.
@@ -61,7 +61,18 @@ instead: tool calls and results are translated on the way out and back, and the
 opaque thinking blocks a reasoning model returns are replayed to it on the
 following request so a tool loop keeps its train of thought. `headers` covers
 endpoints that also demand a routing or session header of their own.
-`benchmarks/config-muse-spark.yaml` is a working example.
+[`docs/models.md`](models.md) has a working example.
+
+**Streamed replies.** A streamed reply is put back together before anything
+else sees it, so the terminal, the session and the tools work the same either
+way; what changes is that `request_timeout` limits silence rather than the
+length of a reply. A connection that closes part-way through a reply, or an
+error the endpoint sends in the middle of one, is retried as a failed request
+is. An endpoint that refuses a request because it asks for a stream is asked
+again for a whole reply, for the rest of that turn. Local servers are left on
+whole replies because several of them read a model's tool calls less reliably
+while streaming; set `stream: true` to try it, or raise `request_timeout` when
+a slow machine needs longer.
 
 **Where the effort goes on `/chat/completions`.** The `responses` backend has
 one place for the reasoning effort, `reasoning.effort`, and always uses it.
@@ -113,7 +124,7 @@ without `base_url`, `api_backend` or `context` keeps the value already in
 effect, which is the `llm` value for the starting entry and the starting
 entry's after a switch. Give every entry all of them. The rest of `llm` —
 `headers` (under the entry's own), `merge_thinking`, `reasoning_summary`,
-`request_timeout`, `temperature`, `max_output_tokens`, `verbose`,
+`request_timeout`, `stream`, `temperature`, `max_output_tokens`, `verbose`,
 `generation_stats` — applies to whichever entry is selected.
 
 An entry's key is the one saved under its `api_key_env` name in
@@ -138,11 +149,10 @@ nothing else; any other key is an error naming the file. Its entries are
 added after the `models:` entries of `config.yaml`, so `:m1`, `:m2`, ... keep
 pointing where they did, and an entry whose `id` `config.yaml` already uses is
 left out. When `config.yaml` has no `models:` list but its `llm:` block names
-a model, that model stays the first entry and the saved ones follow it. The
-benchmark modes do not read this file. A `config.yaml` that still names the
-placeholder the example configuration shipped with until October 2026
-(`model: your-model` at `http://localhost:8080/v1`) counts as naming no
-model.
+a model, that model stays the first entry and the saved ones follow it. A
+`config.yaml` that still names the placeholder the example configuration
+shipped with until October 2026 (`model: your-model` at
+`http://localhost:8080/v1`) counts as naming no model.
 
 ```yaml
 models:
@@ -177,8 +187,7 @@ JSON stops kvit-coder at startup with the file's name.
 are on, in the same form as the `tools:` block of `config.yaml` and with
 nothing else in it; any other key is an error naming the file. A tool whose
 `enabled:` is written in `config.yaml`, `true` or `false`, follows
-`config.yaml`, and kvit-coder-ui shows it as set there. The benchmark modes do
-not read this file.
+`config.yaml`, and kvit-coder-ui shows it as set there.
 
 ```yaml
 web:
@@ -209,14 +218,13 @@ web:
 | `unfinished_nudges` | How many replies in a row may stop without a tool call before the work is done, each answered by telling the model to go on, before the turn ends as `unfinished` (default 3; 0 ends the turn on the first). Under `--until-done` it counts every reply without a tool call, whatever it says. See [How a turn ended](cli.md#how-a-turn-ended) |
 | `agent_file` | Path to agent instructions file |
 | `project_instructions.enabled` | Load project instructions before `-p` prompts (default true; `--no-project-instructions` turns them off for one run) |
-| `project_instructions.path` | Project instructions file path; relative paths resolve from the launch directory (default `CLAUDE.md`; `--project-instructions <path>` names another for one run) |
+| `project_instructions.path` | Project instructions file path; relative paths resolve from the launch directory (default `CLAUDE.md`, or `AGENTS.md` where there is no `CLAUDE.md`; a path set here is the only file looked for; files it refers to as `@path` are [loaded with it](mcp.md#project-instructions); `--project-instructions <path>` names another for one run) |
 
 **Profiles.** The profile also chooses the system prompt. Under `strong` it is
 the environment this session is running in, how the session works (steering,
 background processes, questions, interruption), and each tool's failure modes —
 about 4KB. Under `weak` it keeps the numbered workflow, the worked editing
-example and the long tool documentation, about 7KB. Whether the shorter prompt
-scores better is a measurement: run thinkbench with each.
+example and the long tool documentation, about 7KB.
 
 A lot of the loop exists to catch a model getting confused:
 backtracking away from a bad tool call, ending a turn after three identical
@@ -277,6 +285,7 @@ Each tool group has `enabled: true/false` plus tool-specific options:
 - **`shell.allowed_commands`** / **`shell.disallowed_commands`** — Command allow/blocklists
 - **`glob.max_results`** — Paths returned per Glob call (default 100); above truncates with a flag
 - **`shell.default_timeout`** / **`shell.max_timeout`** — Seconds a command gets, and the ceiling a call may ask for (default 120 and 600)
+- **`shell.expose_model_keys`** — Leave the models' API keys in the environment of the commands the model runs (default false; see [The keys commands do not get](sessions.md#the-keys-commands-do-not-get))
 - **`batch.enabled`** — Run several independent tool calls in one request
 - **`procs.enabled`** — Background processes that outlive a turn (`Shell.start`, `Observe.wait`, …)
 - **`procs.kill_on_exit`** — Stop everything the session started when a turn is interrupted (default true)

@@ -677,3 +677,27 @@ func TestRunningCountsSplitsLifetimes(t *testing.T) {
 		t.Errorf("after killing the ephemeral, counts = %d+%d, want 0+1", e, p)
 	}
 }
+
+// TestHiddenEnv: a background command gets the environment without the
+// variables named to HideEnv.
+func TestHiddenEnv(t *testing.T) {
+	t.Setenv("KVIT_TEST_MODEL_KEY", "secret")
+	t.Setenv("KVIT_TEST_OTHER", "passed on")
+	reg, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg.HideEnv([]string{"KVIT_TEST_MODEL_KEY"})
+	id, err := reg.Start(`echo "[$KVIT_TEST_MODEL_KEY][$KVIT_TEST_OTHER]"`, t.TempDir(), "env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out string
+	waitFor(t, "the command's output", func() bool {
+		out, _, _, _ = reg.Output(id, 0)
+		return strings.Contains(out, "]")
+	})
+	if !strings.Contains(out, "[][passed on]") {
+		t.Errorf("output = %q", out)
+	}
+}

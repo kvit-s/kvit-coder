@@ -110,8 +110,7 @@ type ModelEntry struct {
 // behavior. Empty and unknown values are strong: strong is the default, and
 // only an explicit "weak" (case-insensitive) turns the compensation
 // machinery on. Validation rejects unknown values at load, so unknown here
-// means a Config built without Load (tests, benchmarks constructing one by
-// hand), which should behave exactly like the default.
+// means a Config built without Load (tests constructing one by hand), which should behave exactly like the default.
 func IsStrongProfile(p string) bool { return !strings.EqualFold(p, "weak") }
 
 // ProfileFor returns the effective profile for an entry: its own `profile:`
