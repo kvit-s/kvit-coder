@@ -27,6 +27,10 @@ type PlanWindow struct {
 	// Status is "allowed", or "rejected" once the limit is reached; "" when
 	// the provider said something else.
 	Status string `json:"status,omitempty"`
+	// At is when the provider's answer arrived, by this machine's clock, in
+	// UTC and cut to the millisecond; zero when not known. A client that
+	// reads a turn's output late tells an old reading from a new one by it.
+	At time.Time `json:"at,omitzero"`
 }
 
 // planUsageTimeout bounds the one request PlanUsage makes. The reading is
@@ -106,14 +110,16 @@ func (c *Client) PlanUsage(ctx context.Context) ([]PlanWindow, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read response: %w", err)
 	}
+	at := time.Now().UTC().Truncate(time.Millisecond)
 	if resp.StatusCode != http.StatusOK {
 		return nil, c.statusError(resp.StatusCode, respBody)
 	}
-	return parseOpenCodeUsage(respBody)
+	return parseOpenCodeUsage(respBody, at)
 }
 
-// parseOpenCodeUsage reads OpenCode Go's usage answer (planUsageURL).
-func parseOpenCodeUsage(body []byte) ([]PlanWindow, error) {
+// parseOpenCodeUsage reads OpenCode Go's usage answer (planUsageURL), which
+// arrived at the given time.
+func parseOpenCodeUsage(body []byte, at time.Time) ([]PlanWindow, error) {
 	var answer struct {
 		Usage map[string]struct {
 			Status   string   `json:"status"`
@@ -126,7 +132,7 @@ func parseOpenCodeUsage(body []byte) ([]PlanWindow, error) {
 	}
 	var out []PlanWindow
 	for name, window := range answer.Usage {
-		w := PlanWindow{Name: name}
+		w := PlanWindow{Name: name, At: at}
 		if mapped, ok := openCodeWindows[name]; ok {
 			w.Name = mapped
 		}
@@ -134,8 +140,8 @@ func parseOpenCodeUsage(body []byte) ([]PlanWindow, error) {
 			used := max(0, *window.Percent) / 100
 			w.Used = &used
 		}
-		if at, err := time.Parse(time.RFC3339, window.ResetsAt); err == nil {
-			w.ResetsAt = at.UTC()
+		if resets, err := time.Parse(time.RFC3339, window.ResetsAt); err == nil {
+			w.ResetsAt = resets.UTC()
 		}
 		switch window.Status {
 		case "ok":

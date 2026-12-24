@@ -489,7 +489,10 @@ func (r *turnReporter) sendUsage(size, used int, cost float64, plan []llm.PlanWi
 // know them ignores:
 //
 //	"_meta":{"kvit":{"planUsage":[{"window":"five_hour","utilization":0.42,
-//	         "resetsAt":"2026-10-13T08:08:22Z","status":"allowed"},…]}}
+//	         "resetsAt":"2026-10-13T08:08:22Z","status":"allowed",
+//	         "at":"2026-10-13T05:12:07.318Z"},…]}}
+//
+// at is when the limits were read, left out when that is not known.
 func usageUpdate(size, used int, cost float64, plan []llm.PlanWindow) map[string]any {
 	u := map[string]any{"sessionUpdate": "usage_update", "used": used, "size": size}
 	if cost > 0 {

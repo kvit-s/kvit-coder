@@ -330,8 +330,9 @@ and writes its output into its tool result.
   `usage_update` also has the subscription's limits as they stand after the
   turn, read from OpenCode's `GET …/go/v1/usage`, in
   `_meta.kvit.planUsage`: one object per window, `five_hour`, `seven_day` and
-  `monthly`, each with `utilization` (0 to 1), `resetsAt` and `status`
-  (`allowed` or `rejected`). The answer gives `end_turn`, `max_turn_requests`
+  `monthly`, each with `utilization` (0 to 1), `resetsAt`, `status`
+  (`allowed` or `rejected`) and `at`, the time kvit-coder read it, in UTC to
+  the millisecond. The answer gives `end_turn`, `max_turn_requests`
   when the iteration budget ran out, or `cancelled` after `session/cancel`; a
   turn that failed is answered with an error giving the reason. Its
   `_meta.kvit.ended` and `_meta.kvit.endedDetail` say how the turn ended in the

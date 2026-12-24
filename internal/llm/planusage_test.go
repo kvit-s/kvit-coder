@@ -42,7 +42,9 @@ func TestPlanUsageReadsOpenCodeGo(t *testing.T) {
 
 	c := NewClient(server.URL+"/zen/go/v1", "sk-test", WithHeaders(map[string]string{"x-opencode-session": "kvit-coder-run"}))
 	c.planUsageURL = server.URL + "/zen/go/v1/usage"
+	before := time.Now().Truncate(time.Millisecond)
 	windows, err := c.PlanUsage(context.Background())
+	after := time.Now()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,6 +71,12 @@ func TestPlanUsageReadsOpenCodeGo(t *testing.T) {
 		g := windows[i]
 		if g.Name != w.name || g.Status != w.status || g.Used == nil || *g.Used != w.used || !g.ResetsAt.Equal(w.resets) {
 			t.Errorf("window %d = %+v (used %v), want %+v", i, g, g.Used, w)
+		}
+		if g.At.Before(before) || g.At.After(after) || !g.At.Equal(windows[0].At) {
+			t.Errorf("window %d was read at %v, want one time for all, from %v to %v", i, g.At, before, after)
+		}
+		if g.At.Location() != time.UTC || g.At.Nanosecond()%int(time.Millisecond) != 0 {
+			t.Errorf("window %d was read at %v, want UTC cut to the millisecond", i, g.At)
 		}
 	}
 }

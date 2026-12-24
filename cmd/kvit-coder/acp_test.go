@@ -505,12 +505,18 @@ func TestACPTurnReportsItsToolCallsAndReply(t *testing.T) {
 // reads Claude Code's under; with no plan there is no _meta at all.
 func TestUsageUpdateCarriesThePlansLimits(t *testing.T) {
 	used := 0.37
-	plan := []llm.PlanWindow{{Name: "five_hour", Used: &used, ResetsAt: time.Date(2026, 10, 13, 8, 8, 22, 0, time.UTC), Status: "allowed"}}
+	resets := time.Date(2026, 10, 13, 8, 8, 22, 0, time.UTC)
+	plan := []llm.PlanWindow{
+		{Name: "five_hour", Used: &used, ResetsAt: resets, Status: "allowed", At: time.Date(2026, 10, 13, 5, 12, 7, 318e6, time.UTC)},
+		{Name: "seven_day", Used: &used, ResetsAt: resets, Status: "allowed"},
+	}
 	encoded, err := json.Marshal(usageUpdate(1000000, 104700, 0, plan))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `"_meta":{"kvit":{"planUsage":[{"window":"five_hour","utilization":0.37,"resetsAt":"2026-10-13T08:08:22Z","status":"allowed"}]}}`
+	want := `"_meta":{"kvit":{"planUsage":[` +
+		`{"window":"five_hour","utilization":0.37,"resetsAt":"2026-10-13T08:08:22Z","status":"allowed","at":"2026-10-13T05:12:07.318Z"},` +
+		`{"window":"seven_day","utilization":0.37,"resetsAt":"2026-10-13T08:08:22Z","status":"allowed"}]}}`
 	if !strings.Contains(string(encoded), want) {
 		t.Errorf("usage_update %s, want it to contain %s", encoded, want)
 	}
