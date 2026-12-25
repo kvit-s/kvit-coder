@@ -996,9 +996,11 @@ type ShellToolConfig struct {
 	ExposeModelKeys bool `yaml:"expose_model_keys"`
 
 	// DefaultTimeout is how long a shell command may run when the call does
-	// not ask for a timeout, in seconds. Default 120.
+	// not ask for a timeout, in seconds. Default 120. ShellDefaultTimeoutEnv
+	// in the environment wins over it.
 	DefaultTimeout int `yaml:"default_timeout"`
 	// MaxTimeout caps what a call may ask for, in seconds. Default 600.
+	// ShellMaxTimeoutEnv in the environment wins over it.
 	MaxTimeout int `yaml:"max_timeout"`
 }
 
@@ -1167,6 +1169,26 @@ func parseHeaders(lists ...[]string) map[string]string {
 	return headers
 }
 
+// The environment variables a program that starts kvit-coder sets to decide how
+// long shell commands may run, in whole seconds. They win over
+// tools.shell.default_timeout and tools.shell.max_timeout, because such a
+// program does not write the person's config file.
+const (
+	ShellDefaultTimeoutEnv = "KVIT_CODER_SHELL_DEFAULT_TIMEOUT"
+	ShellMaxTimeoutEnv     = "KVIT_CODER_SHELL_MAX_TIMEOUT"
+)
+
+// secondsFromEnv sets *seconds from the named variable when it holds a whole
+// number above zero, and otherwise leaves it alone: a bad value must not stop
+// a turn. ParseInt gives 0 for text that is not a number, and the largest
+// 32-bit value for a larger one, which still fits a time.Duration.
+func secondsFromEnv(name string, seconds *int) {
+	n, _ := strconv.ParseInt(strings.TrimSpace(os.Getenv(name)), 10, 32)
+	if n > 0 {
+		*seconds = int(n)
+	}
+}
+
 // Load reads a config file, together with the model rows, API keys and web
 // tool switches kvit-coder-ui saved beside it in ~/.kvit-coder (see
 // userfiles.go).
@@ -1301,6 +1323,8 @@ func Load(path string) (*Config, error) {
 	if cfg.Tools.Shell.MaxTimeout == 0 {
 		cfg.Tools.Shell.MaxTimeout = 600
 	}
+	secondsFromEnv(ShellDefaultTimeoutEnv, &cfg.Tools.Shell.DefaultTimeout)
+	secondsFromEnv(ShellMaxTimeoutEnv, &cfg.Tools.Shell.MaxTimeout)
 
 	// Set default path safety mode
 	if cfg.Workspace.PathSafetyMode == "" {

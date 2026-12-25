@@ -79,6 +79,9 @@ tools:
   shell:
     enabled: true
     default_timeout: 120   # seconds a command gets when the call names none
+    max_timeout: 600       # the most seconds a call may ask for
+                           # KVIT_CODER_SHELL_DEFAULT_TIMEOUT and KVIT_CODER_SHELL_MAX_TIMEOUT
+                           # in the environment win over these two
   batch:
     enabled: true          # several independent tool calls in one request
   procs:

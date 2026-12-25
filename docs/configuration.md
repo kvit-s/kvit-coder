@@ -284,7 +284,12 @@ Each tool group has `enabled: true/false` plus tool-specific options:
 - **`edit.read_before_edit_msgs`** — Require a read within N messages before editing
 - **`shell.allowed_commands`** / **`shell.disallowed_commands`** — Command allow/blocklists
 - **`glob.max_results`** — Paths returned per Glob call (default 100); above truncates with a flag
-- **`shell.default_timeout`** / **`shell.max_timeout`** — Seconds a command gets, and the ceiling a call may ask for (default 120 and 600)
+- **`shell.default_timeout`** / **`shell.max_timeout`** — Seconds a command gets, and the ceiling a call may ask for (default 120 and 600).
+  Two environment variables win over these keys, so that another program can start
+  kvit-coder with its own limits and leave the config file alone:
+  `KVIT_CODER_SHELL_DEFAULT_TIMEOUT` and `KVIT_CODER_SHELL_MAX_TIMEOUT`, each a whole
+  number of seconds. They apply to `kvit-coder acp`, to `-p` runs and to the commands
+  of subagents. If a variable is not a whole number above zero, it is ignored
 - **`shell.expose_model_keys`** — Leave the models' API keys in the environment of the commands the model runs (default false; see [The keys commands do not get](sessions.md#the-keys-commands-do-not-get))
 - **`batch.enabled`** — Run several independent tool calls in one request
 - **`procs.enabled`** — Background processes that outlive a turn (`Shell.start`, `Observe.wait`, …)

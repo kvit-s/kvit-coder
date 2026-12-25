@@ -1,6 +1,7 @@
 package config
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -569,5 +570,56 @@ func TestModelDisplayAppendsEffort(t *testing.T) {
 	cfg.LLM.ReasoningEffort = ""
 	if got := cfg.ModelDisplay(); got != "muse-spark-1.3-contributor" {
 		t.Errorf("ModelDisplay() = %q, want %q", got, "muse-spark-1.3-contributor")
+	}
+}
+
+// The program that starts kvit-coder sets the shell time limits through the
+// environment, over what the config file says. A value that is not a whole
+// number above zero changes nothing and does not stop the load.
+func TestLoadShellTimeoutsFromEnvironment(t *testing.T) {
+	const unset = "(unset)"
+	inFile := "tools:\n  shell:\n    default_timeout: 7\n    max_timeout: 70\n"
+	for _, tc := range []struct {
+		name, tools, defaultEnv, maxEnv string
+		wantDefault, wantMax            int
+	}{
+		{"neither set, nothing in the file", "", unset, unset, 120, 600},
+		{"neither set, the file's own", inFile, unset, unset, 7, 70},
+		{"both set over the built-in limits", "", "86400", "86400", 86400, 86400},
+		{"both set over the file's", inFile, "86400", "90000", 86400, 90000},
+		{"only the default set", inFile, "9", unset, 9, 70},
+		{"only the maximum set", inFile, unset, "90", 7, 90},
+		{"lower than the file's", inFile, "2", "3", 2, 3},
+		{"empty", inFile, "", "", 7, 70},
+		{"zero and below", inFile, "0", "-5", 7, 70},
+		{"not whole numbers", inFile, "1.5", "90s", 7, 70},
+		{"words", "", "never", "a day", 120, 600},
+		{"too large to be a duration", inFile, "99999999999", "99999999999999999999", math.MaxInt32, math.MaxInt32},
+		{"far below zero", inFile, "-99999999999", "-99999999999999999999", 7, 70},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for name, value := range map[string]string{ShellDefaultTimeoutEnv: tc.defaultEnv, ShellMaxTimeoutEnv: tc.maxEnv} {
+				// Setenv also puts back what the machine running the test had.
+				t.Setenv(name, value)
+				if value == unset {
+					os.Unsetenv(name)
+				}
+			}
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			body := "llm:\n  base_url: http://localhost:1/v1\n  model: test-model\n" + tc.tools
+			if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if got := cfg.Tools.Shell.DefaultTimeout; got != tc.wantDefault {
+				t.Errorf("default timeout %d, want %d", got, tc.wantDefault)
+			}
+			if got := cfg.Tools.Shell.MaxTimeout; got != tc.wantMax {
+				t.Errorf("max timeout %d, want %d", got, tc.wantMax)
+			}
+		})
 	}
 }

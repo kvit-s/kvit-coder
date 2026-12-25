@@ -181,7 +181,9 @@ cold. `session.RunIDFor` derives it from the session name.
 the file's own), `~/.kvit-coder/credentials.json` (keys by variable name,
 used when the variable is unset, for models and for `Web.search`) and
 `~/.kvit-coder/tools.yaml` (whether `Web.search` and `Web.fetch` are on,
-unless the file sets `enabled:` itself), in `internal/config/userfiles.go`. A test
+unless the file sets `enabled:` itself), in `internal/config/userfiles.go`.
+`KVIT_CODER_SHELL_DEFAULT_TIMEOUT` and `KVIT_CODER_SHELL_MAX_TIMEOUT` in the
+environment win over the file's two shell time limits; Kvit Works sets them. A test
 that calls `Load` would see the machine's own files, which is why
 `internal/config` and `internal/tui` have a `TestMain` that points `HOME` at
 an empty directory. kcu never writes `config.yaml`. An `llm:` block still

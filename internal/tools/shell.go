@@ -41,24 +41,7 @@ func (t *ShellTool) JSONSchema() map[string]any {
 	// Shell accepts the same options as Shell.advanced so a model sending
 	// {"command": ..., "timeout": ...} to Shell does not fail and retry.
 	// The prompt still steers timeout/working_dir use toward Shell.advanced.
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"command": map[string]any{
-				"type":        "string",
-				"description": "The shell command to execute",
-			},
-			"working_dir": map[string]any{
-				"type":        "string",
-				"description": "Working directory (relative to workspace root or absolute)",
-			},
-			"timeout": map[string]any{
-				"type":        "integer",
-				"description": "Timeout in seconds (default: 30, max: 600)",
-			},
-		},
-		"required": []string{"command"},
-	}
+	return t.advanced.JSONSchema()
 }
 
 // ShellAdvancedTool - full implementation with working_dir and timeout options
@@ -487,12 +470,11 @@ func (t *ShellAdvancedTool) executeCommand(ctx context.Context, command, workDir
 	if timedOut {
 		// Get any partial output
 		partialOutput, _ := outputBuf.FormatForLLM()
-		timeoutSecs := int(timeout.Seconds())
 		return map[string]any{
 			"stdout":    partialOutput,
 			"exit_code": -1,
 			"error":     "timeout",
-			"hint":      fmt.Sprintf("Command timed out after %ds. Use Shell.advanced with timeout=%d", timeoutSecs, timeoutSecs*2),
+			"hint":      timeoutHint(timeout, t.maxTimeout()),
 		}, nil
 	}
 
@@ -515,6 +497,17 @@ func (t *ShellAdvancedTool) executeCommand(ctx context.Context, command, workDir
 		"stdout":    formattedOutput,
 		"exit_code": exitCode,
 	}, nil
+}
+
+// timeoutHint tells the model what to do about a command that ran out of time:
+// ask for twice as long, up to the most a call may have. When it already had
+// that, asking again would end the same way, so the hint says so instead.
+func timeoutHint(timeout, max time.Duration) string {
+	secs, maxSecs := int(timeout.Seconds()), int(max.Seconds())
+	if secs >= maxSecs {
+		return fmt.Sprintf("Command timed out after %ds. The longest timeout a call can ask for is %ds, so split the work into shorter commands.", secs, maxSecs)
+	}
+	return fmt.Sprintf("Command timed out after %ds. Use Shell.advanced with timeout=%d", secs, min(secs*2, maxSecs))
 }
 
 // buildCommand constructs the *exec.Cmd for a shell command: sh -c command in
