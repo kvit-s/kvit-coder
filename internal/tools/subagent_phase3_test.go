@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/kvit-s/kvit-coder/internal/config"
@@ -424,6 +425,36 @@ func TestSubagentOutputBeforeDone(t *testing.T) {
 	if out := res.(*SubagentCallResult); !strings.Contains(out.Result, "result slow task") {
 		t.Errorf("result %q", out.Result)
 	}
+}
+
+// A wait that names no time lasts 300 seconds however long the subagent itself
+// may run, and says so when the subagent goes on after it.
+func TestSubagentWaitWithoutATimeSaysHowLongItLasted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := &config.Config{}
+		cfg.Tools.Subagent.TimeoutS = 86400
+		gate := newGateStubRunner()
+		_, reg := phase3Fixture(t, cfg, gate)
+		h := startChild(t, reg, "slow task", "work")
+
+		start := time.Now()
+		_, err := reg.Get("Subagent.output").Call(t.Context(), mustJSON(map[string]any{"handle": h, "wait": true}))
+		if err == nil || !strings.Contains(err.Error(), "still running after 300s") {
+			t.Errorf("output: %v, want still running after 300s", err)
+		}
+		w, err := reg.Get("Subagent.wait").Call(t.Context(), mustJSON(map[string]any{"handle": h}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m := w.(map[string]any); m["done"] != false || m["timeout_s"] != 300 {
+			t.Errorf("wait: %+v, want not done after 300s", m)
+		}
+		if waited := time.Since(start); waited != 600*time.Second {
+			t.Errorf("the two waits took %s, want 10m", waited)
+		}
+		gate.releaseDesc("slow task")
+		synctest.Wait()
+	})
 }
 
 func TestSubagentBatchSpawnsOverlap(t *testing.T) {

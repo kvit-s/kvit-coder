@@ -185,6 +185,21 @@ func TestSubagentSchema(t *testing.T) {
 	}
 }
 
+// Both tools that start a child tell the model how long it may run: the limit in
+// force, not a figure of their own.
+func TestSubagentToolsGiveTheLimitInForce(t *testing.T) {
+	for timeoutS, want := range map[int]string{0: "after 300s", 86400: "after 86400s"} {
+		cfg := &config.Config{}
+		cfg.Tools.Subagent.TimeoutS = timeoutS
+		sub := NewSubagentTool(cfg, NewToolContext(), nil)
+		for _, tool := range []Tool{sub, NewSubagentStartTool(sub)} {
+			if got := tool.Description(); !strings.Contains(got, want) {
+				t.Errorf("%s with timeout_s %d is described as %q, want %q in it", tool.Name(), timeoutS, got, want)
+			}
+		}
+	}
+}
+
 func TestSubagentRegistryFilter(t *testing.T) {
 	parentCtx := NewToolContext()
 	tempMgr := NewTempFileManager(t.TempDir())

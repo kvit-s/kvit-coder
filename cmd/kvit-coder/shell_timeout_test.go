@@ -66,54 +66,74 @@ func promptHeadless(t *testing.T, f *acpFixture) {
 	}
 }
 
+// The environment belongs to the whole process, so the cases run in groups that
+// share the two values, and side by side within a group.
 func TestShellTimeoutsFromTheEnvironment(t *testing.T) {
 	const finished, ended = "slept-42", "timed out after 1s"
-	for _, tc := range []struct {
-		name               string
-		run                func(*testing.T, *acpFixture)
-		defaultEnv, maxEnv string
-		tool               string
-		timeout            int // what the call asks for, 0 for nothing
-		child              bool
-		want, wantNot      string
+	type shellCase struct {
+		name          string
+		run           func(*testing.T, *acpFixture)
+		tool          string
+		timeout       int // what the call asks for, 0 for nothing
+		child         bool
+		want, wantNot string
+	}
+	for _, group := range []struct {
+		name, defaultEnv, maxEnv string
+		cases                    []shellCase
 	}{
-		{name: "acp, default raised", run: promptOverACP, defaultEnv: "5", tool: "Shell", want: finished, wantNot: ended},
-		{name: "acp, not set", run: promptOverACP, tool: "Shell", want: ended, wantNot: finished},
-		{name: "acp, bad value", run: promptOverACP, defaultEnv: "5s", tool: "Shell", want: ended, wantNot: finished},
-		{name: "acp, maximum raised", run: promptOverACP, maxEnv: "5", tool: "Shell.advanced", timeout: 4, want: finished, wantNot: ended},
-		{name: "acp, maximum not set", run: promptOverACP, tool: "Shell.advanced", timeout: 4, want: ended, wantNot: finished},
-		{name: "headless, default raised", run: promptHeadless, defaultEnv: "5", tool: "Shell", want: finished, wantNot: ended},
-		{name: "headless, not set", run: promptHeadless, tool: "Shell", want: ended, wantNot: finished},
-		{name: "subagent, default raised", run: promptOverACP, defaultEnv: "5", tool: "Shell", child: true, want: finished, wantNot: ended},
-		{name: "subagent, maximum raised", run: promptOverACP, maxEnv: "5", tool: "Shell", timeout: 4, child: true, want: finished, wantNot: ended},
+		{"default raised", "5", "", []shellCase{
+			{name: "acp", run: promptOverACP, tool: "Shell", want: finished, wantNot: ended},
+			{name: "headless", run: promptHeadless, tool: "Shell", want: finished, wantNot: ended},
+			{name: "subagent", run: promptOverACP, tool: "Shell", child: true, want: finished, wantNot: ended},
+		}},
+		{"maximum raised", "", "5", []shellCase{
+			{name: "acp", run: promptOverACP, tool: "Shell.advanced", timeout: 4, want: finished, wantNot: ended},
+			{name: "subagent", run: promptOverACP, tool: "Shell", timeout: 4, child: true, want: finished, wantNot: ended},
+		}},
+		{"not set", "", "", []shellCase{
+			{name: "acp", run: promptOverACP, tool: "Shell", want: ended, wantNot: finished},
+			{name: "acp, asking for more", run: promptOverACP, tool: "Shell.advanced", timeout: 4, want: ended, wantNot: finished},
+			{name: "headless", run: promptHeadless, tool: "Shell", want: ended, wantNot: finished},
+		}},
+		{"bad value", "5s", "", []shellCase{
+			{name: "acp", run: promptOverACP, tool: "Shell", want: ended, wantNot: finished},
+		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newShortTimeoutFixture(t, tc.defaultEnv, tc.maxEnv)
-			args := map[string]any{"command": slowCommand}
-			if tc.timeout > 0 {
-				args["timeout"] = tc.timeout
-			}
-			// The request that has the command's result comes after the call,
-			// from the subagent when it was the one that made it.
-			resultRequest := 1
-			if tc.child {
-				f.endpoint.script(toolReply("call_sub", "Subagent", map[string]any{
-					"description": "run it", "prompt": "Run the command.", "subagent_type": "general",
-				}))
-				resultRequest = 2
-			}
-			f.endpoint.script(toolReply("call_slow", tc.tool, args), textReply("Done."), textReply("Done."))
+		t.Run(group.name, func(t *testing.T) {
+			for _, tc := range group.cases {
+				// Made here because it sets the environment, which a parallel
+				// test may not.
+				f := newShortTimeoutFixture(t, group.defaultEnv, group.maxEnv)
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					args := map[string]any{"command": slowCommand}
+					if tc.timeout > 0 {
+						args["timeout"] = tc.timeout
+					}
+					// The request that has the command's result comes after the call,
+					// from the subagent when it was the one that made it.
+					resultRequest := 1
+					if tc.child {
+						f.endpoint.script(toolReply("call_sub", "Subagent", map[string]any{
+							"description": "run it", "prompt": "Run the command.", "subagent_type": "general",
+						}))
+						resultRequest = 2
+					}
+					f.endpoint.script(toolReply("call_slow", tc.tool, args), textReply("Done."), textReply("Done."))
 
-			tc.run(t, f)
+					tc.run(t, f)
 
-			if n := f.endpoint.requestCount(); n <= resultRequest {
-				t.Fatalf("%d requests, want more than %d", n, resultRequest)
-			}
-			f.endpoint.mu.Lock()
-			data, _ := json.Marshal(f.endpoint.requests[resultRequest]["messages"])
-			f.endpoint.mu.Unlock()
-			if got := string(data); !strings.Contains(got, tc.want) || strings.Contains(got, tc.wantNot) {
-				t.Errorf("the model was not told %q alone:\n%s", tc.want, got)
+					if n := f.endpoint.requestCount(); n <= resultRequest {
+						t.Fatalf("%d requests, want more than %d", n, resultRequest)
+					}
+					f.endpoint.mu.Lock()
+					data, _ := json.Marshal(f.endpoint.requests[resultRequest]["messages"])
+					f.endpoint.mu.Unlock()
+					if got := string(data); !strings.Contains(got, tc.want) || strings.Contains(got, tc.wantNot) {
+						t.Errorf("the model was not told %q alone:\n%s", tc.want, got)
+					}
+				})
 			}
 		})
 	}

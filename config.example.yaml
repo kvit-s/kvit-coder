@@ -93,7 +93,8 @@ tools:
   subagent:
     enabled: true             # delegate to a child with its own context (research read-only, or general which may edit)
     max_child_iterations: 50  # cap per child; child_max = min(this, parent remaining)
-    timeout_s: 300            # whole-Subagent.Call wall-clock
+    timeout_s: 300            # seconds one subagent may run, waiting included;
+                              # KVIT_CODER_SUBAGENT_TIMEOUT in the environment wins over it
     result_max_chars: 8000    # head kept inline; rest spills to tmp/
     max_concurrent: 8         # how many subagents may run at once; a spawn beyond it fails closed
   report:

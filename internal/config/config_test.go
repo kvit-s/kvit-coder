@@ -623,3 +623,44 @@ func TestLoadShellTimeoutsFromEnvironment(t *testing.T) {
 		})
 	}
 }
+
+// The same for how long a subagent may run.
+func TestLoadSubagentTimeoutFromEnvironment(t *testing.T) {
+	const unset = "(unset)"
+	inFile := "tools:\n  subagent:\n    timeout_s: 7\n"
+	for _, tc := range []struct {
+		name, tools, env string
+		want             int
+	}{
+		{"not set, nothing in the file", "", unset, DefaultSubagentTimeoutS},
+		{"not set, the file's own", inFile, unset, 7},
+		{"set over the built-in limit", "", "86400", 86400},
+		{"set over the file's", inFile, "86400", 86400},
+		{"lower than the file's", inFile, "2", 2},
+		{"empty", inFile, "", 7},
+		{"zero", inFile, "0", 7},
+		{"below zero", inFile, "-5", 7},
+		{"not a whole number", inFile, "1.5", 7},
+		{"with a unit", inFile, "90s", 7},
+		{"words, nothing in the file", "", "a day", DefaultSubagentTimeoutS},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(SubagentTimeoutEnv, tc.env)
+			if tc.env == unset {
+				os.Unsetenv(SubagentTimeoutEnv)
+			}
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			body := "llm:\n  base_url: http://localhost:1/v1\n  model: test-model\n" + tc.tools
+			if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if got := cfg.Tools.Subagent.ResolvedTimeoutS(); got != tc.want {
+				t.Errorf("subagent timeout %d, want %d", got, tc.want)
+			}
+		})
+	}
+}

@@ -41,6 +41,14 @@ const (
 // the call names none. Zero also selects it, never an unbounded wait.
 const defaultSubagentWaitTimeoutS = 300
 
+// subagentWaitS is how many seconds a wait lasts when the call asks for n.
+func subagentWaitS(n int) int {
+	if n <= 0 {
+		return defaultSubagentWaitTimeoutS
+	}
+	return n
+}
+
 // subagentChild is one background child: its own filtered registry, fresh
 // ToolContext, and the outcome once finished. Everything mutable is guarded
 // by mu; the permit flag is guarded by the pool mutex instead, so release
@@ -283,13 +291,10 @@ func (t *SubagentTool) childSnapshot(h *subagentChild) map[string]any {
 // the caller's context ends. True means terminal; false means still
 // running (timeout or cancellation).
 func (t *SubagentTool) waitForChild(ctx context.Context, h *subagentChild, timeoutS int) bool {
-	if timeoutS <= 0 {
-		timeoutS = defaultSubagentWaitTimeoutS
-	}
 	if h.terminal() {
 		return true
 	}
-	timer := time.NewTimer(secondsToDuration(timeoutS))
+	timer := time.NewTimer(secondsToDuration(subagentWaitS(timeoutS)))
 	defer timer.Stop()
 	select {
 	case <-h.done:
@@ -322,7 +327,7 @@ func (t *SubagentTool) collectOutput(ctx context.Context, handle string, wait bo
 			}
 			return nil, SemanticErrorf("Subagent.output: child %s is still running after %ds. "+
 				"Wait again, collect it later, or stop it with Subagent.kill.",
-				h.handle, maxInt(timeoutS, 0))
+				h.handle, subagentWaitS(timeoutS))
 		}
 	}
 
@@ -360,19 +365,6 @@ func (t *SubagentTool) collectOutput(ctx context.Context, handle string, wait bo
 	shaped := t.shapeResult(*result, h.parsed)
 	h.collectResult = shaped
 	return shaped, nil
-}
-
-func maxInt(a, b int) int {
-	if a < 0 {
-		a = 0
-	}
-	if b < 0 {
-		b = 0
-	}
-	if a > b {
-		return a
-	}
-	return b
 }
 
 // killChild stops one running child without touching its siblings. It
@@ -435,6 +427,7 @@ func (t *SubagentStartTool) Name() string { return "Subagent.start" }
 
 func (t *SubagentStartTool) Description() string {
 	return "Spawn a subagent that runs while the turn continues. Same arguments as Subagent. " +
+		t.shared.limitSentence() + " " +
 		"Returns a handle immediately; collect it later with Subagent.output, check it with " +
 		"Subagent.status, block with Subagent.wait, stop it with Subagent.kill."
 }
@@ -713,12 +706,8 @@ func (t *SubagentWaitTool) Call(ctx context.Context, args json.RawMessage) (any,
 	}
 	out := t.shared.childSnapshot(h)
 	if !done {
-		timeout := p.Timeout
-		if timeout <= 0 {
-			timeout = defaultSubagentWaitTimeoutS
-		}
 		out["timed_out_waiting"] = true
-		out["timeout_s"] = timeout
+		out["timeout_s"] = subagentWaitS(p.Timeout)
 	}
 	return out, nil
 }

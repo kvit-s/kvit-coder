@@ -33,6 +33,9 @@ type scriptedEndpoint struct {
 	mu       sync.Mutex
 	replies  []map[string]any
 	requests []map[string]any
+	// childReplies, while there are any, answer the requests of subagents,
+	// which may come while the turn makes its own.
+	childReplies []map[string]any
 	// hold, when set, is waited on before each answer.
 	hold chan struct{}
 }
@@ -46,7 +49,9 @@ func newScriptedEndpoint(t *testing.T) *scriptedEndpoint {
 		e.requests = append(e.requests, body)
 		hold := e.hold
 		var reply map[string]any
-		if len(e.replies) > 0 {
+		if len(e.childReplies) > 0 && fromSubagent(body) {
+			reply, e.childReplies = e.childReplies[0], e.childReplies[1:]
+		} else if len(e.replies) > 0 {
 			reply, e.replies = e.replies[0], e.replies[1:]
 		} else {
 			reply = textReply("(the script has run out)")
@@ -64,6 +69,12 @@ func newScriptedEndpoint(t *testing.T) *scriptedEndpoint {
 	}))
 	t.Cleanup(e.server.Close)
 	return e
+}
+
+// fromSubagent reports whether a request is a subagent's, by its system prompt.
+func fromSubagent(request map[string]any) bool {
+	data, _ := json.Marshal(request["messages"])
+	return strings.Contains(string(data), "# SUBAGENT ROLE")
 }
 
 func (e *scriptedEndpoint) script(replies ...map[string]any) {

@@ -30,8 +30,10 @@ func (r *Runner) callLLM(ctx context.Context, state *runState) (*llmCallResult, 
 
 	startTime := time.Now()
 	llmDone := make(chan bool)
+	llmDotsEnded := make(chan struct{})
 	llmDotCount := 0
 	go func() {
+		defer close(llmDotsEnded)
 		ticker := time.NewTicker(1 * time.Second)
 		defer ticker.Stop()
 		// A row of colons says something is happening but not for how long, and
@@ -57,7 +59,7 @@ func (r *Runner) callLLM(ctx context.Context, state *runState) (*llmCallResult, 
 	resp, err := r.chatWithImages(ctx, state)
 
 	close(llmDone)
-	time.Sleep(10 * time.Millisecond)
+	<-llmDotsEnded
 	duration := time.Since(startTime)
 	state.totalLLMTime += duration
 

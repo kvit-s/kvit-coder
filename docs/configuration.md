@@ -302,7 +302,14 @@ Each tool group has `enabled: true/false` plus tool-specific options:
 - **`web.fetch.max_bytes`** / **`web.fetch.timeout`** — Ceiling on HTML read, and seconds for one page (defaults 5 MB and 30)
 - **`subagent.enabled`** — Delegate to a child agent with its own context (research read-only, or general which may edit)
 - **`subagent.max_child_iterations`** — Cap per child; child_max = min(this, parent remaining) (default 50)
-- **`subagent.timeout_s`** — Whole-Subagent.Call wall-clock via ctx.WithTimeout (default 300)
+- **`subagent.timeout_s`** — Seconds one subagent may run, from its start to its answer (default 300).
+  Time its commands spend waiting counts too. When the time is up, the subagent is
+  stopped and the model gets what it had written so far. The descriptions of `Subagent`
+  and `Subagent.start` tell the model the limit in force. The environment variable
+  `KVIT_CODER_SUBAGENT_TIMEOUT`, a whole number of seconds, wins over this key, as the
+  two for `shell` do over theirs. It applies to `kvit-coder acp` and to `-p` runs, and
+  to subagents in the background too. If it is not a whole number above zero, it is
+  ignored
 - **`subagent.result_max_chars`** — Head kept inline; rest spills to tmp/ (default 8000)
 - **`subagent.max_concurrent`** — How many subagents may run at once, counting background children and blocking runs together; a spawn beyond it fails closed so the parent backs off, collects, and retries (default 8)
 

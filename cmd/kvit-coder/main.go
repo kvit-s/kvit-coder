@@ -18,6 +18,7 @@ import (
 	"github.com/kvit-s/kvit-coder/internal/agent"
 	"github.com/kvit-s/kvit-coder/internal/config"
 	"github.com/kvit-s/kvit-coder/internal/inbox"
+	"github.com/kvit-s/kvit-coder/internal/mcp"
 	"github.com/kvit-s/kvit-coder/internal/permissions"
 	"github.com/kvit-s/kvit-coder/internal/procs"
 	"github.com/kvit-s/kvit-coder/internal/procutil"
@@ -51,6 +52,11 @@ func printUsage() {
 }
 
 func main() {
+	// The MCP handshake reports this binary's own version (stamped via ldflags),
+	// so servers see the real client version rather than a placeholder. Set
+	// once here because `kvit-coder acp` runs turns side by side.
+	mcp.ClientVersion = version
+
 	// A Windows update renames the programs it replaces to .old, since a
 	// running .exe cannot be overwritten. Remove the ones nothing runs from
 	// any more, as kvit-coder-ui does at its start, so a machine updated only

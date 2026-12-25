@@ -903,9 +903,11 @@ type BatchToolConfig struct {
 type SubagentToolConfig struct {
 	Enabled            bool `yaml:"enabled"`
 	MaxChildIterations int  `yaml:"max_child_iterations"`
-	TimeoutS           int  `yaml:"timeout_s"`
-	ResultMaxChars     int  `yaml:"result_max_chars"`
-	MaxConcurrent      int  `yaml:"max_concurrent"`
+	// TimeoutS is how long one subagent may run, in seconds. SubagentTimeoutEnv
+	// in the environment wins over it.
+	TimeoutS       int `yaml:"timeout_s"`
+	ResultMaxChars int `yaml:"result_max_chars"`
+	MaxConcurrent  int `yaml:"max_concurrent"`
 }
 
 // Defaults for tools.subagent.*. Zero selects the default, never unbounded.
@@ -1170,12 +1172,14 @@ func parseHeaders(lists ...[]string) map[string]string {
 }
 
 // The environment variables a program that starts kvit-coder sets to decide how
-// long shell commands may run, in whole seconds. They win over
-// tools.shell.default_timeout and tools.shell.max_timeout, because such a
-// program does not write the person's config file.
+// long shell commands and subagents may run, in whole seconds. They win over
+// tools.shell.default_timeout, tools.shell.max_timeout and
+// tools.subagent.timeout_s, because such a program does not write the person's
+// config file.
 const (
 	ShellDefaultTimeoutEnv = "KVIT_CODER_SHELL_DEFAULT_TIMEOUT"
 	ShellMaxTimeoutEnv     = "KVIT_CODER_SHELL_MAX_TIMEOUT"
+	SubagentTimeoutEnv     = "KVIT_CODER_SUBAGENT_TIMEOUT"
 )
 
 // secondsFromEnv sets *seconds from the named variable when it holds a whole
@@ -1325,6 +1329,7 @@ func Load(path string) (*Config, error) {
 	}
 	secondsFromEnv(ShellDefaultTimeoutEnv, &cfg.Tools.Shell.DefaultTimeout)
 	secondsFromEnv(ShellMaxTimeoutEnv, &cfg.Tools.Shell.MaxTimeout)
+	secondsFromEnv(SubagentTimeoutEnv, &cfg.Tools.Subagent.TimeoutS)
 
 	// Set default path safety mode
 	if cfg.Workspace.PathSafetyMode == "" {

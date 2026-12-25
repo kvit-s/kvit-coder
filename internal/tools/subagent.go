@@ -272,7 +272,15 @@ func (t *SubagentTool) Description() string {
 	return "Delegate a task to a subagent with its own context and a restricted tool set. " +
 		"The child starts fresh: inline every file path, symbol name and constraint it needs. " +
 		"Research children only read; general children may edit files. " +
+		t.limitSentence() + " " +
 		"Returns only its final summary text."
+}
+
+// limitSentence tells the model how long a child may run, so that it can size
+// a task before it starts one.
+func (t *SubagentTool) limitSentence() string {
+	return fmt.Sprintf("A child is stopped after %ds, time its commands spend waiting included, so split work that needs longer.",
+		t.cfg.Tools.Subagent.ResolvedTimeoutS())
 }
 
 func (t *SubagentTool) JSONSchema() map[string]any {
@@ -626,7 +634,8 @@ func (t *SubagentTool) shapeResult(result SubagentRunResult, parsed *subagentArg
 		text = "[budget_exhausted: the child ran out of iterations; what follows is its partial summary]\n" + text
 	}
 	if result.TimedOut {
-		text = "[timed_out: the child ran out of wall-clock; what follows is its partial summary]\n" + text
+		text = fmt.Sprintf("[timed_out: the child was stopped after %ds, the longest a subagent may run; what follows is its partial summary]\n",
+			t.cfg.Tools.Subagent.ResolvedTimeoutS()) + text
 	}
 	if result.Killed {
 		text = "[killed: the child was stopped before finishing; what follows is its partial summary]\n" + text

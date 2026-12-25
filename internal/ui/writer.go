@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/fatih/color"
 
@@ -441,6 +442,8 @@ func splitProcStar(context string) (base, star string, ok bool) {
 // header, tool, warning or error line starts clean rather than overwriting
 // dots. Piped output never draws in place, so there is nothing to erase.
 func (w *Writer) clearProgressLine() {
+	progressMu.Lock()
+	defer progressMu.Unlock()
 	if progressLine == "" {
 		progressDotCount = 0
 		return
@@ -870,6 +873,11 @@ func toolLinesOrPlain(name, argsDisplay string) (lines []string) {
 	return buildToolLines(name, argsDisplay)
 }
 
+// progressMu guards the progress row below. A tool's marks come from a
+// goroutine of their own, and a subagent in the background draws its marks
+// while the turn prints its lines.
+var progressMu sync.Mutex
+
 // progressLine accumulates the current progress output
 var progressLine string
 
@@ -948,7 +956,11 @@ func (w *Writer) ToolProgress(dot string) {
 	// read, so there was nothing on screen saying an answer was wanted.
 	// The same redraw painted over steering typed after an empty Enter while
 	// the current call finished, garbling the line into doubled text.
-	if w.awaitingAnswer != nil && w.awaitingAnswer() {
+	awaiting := w.awaitingAnswer != nil && w.awaitingAnswer()
+
+	progressMu.Lock()
+	defer progressMu.Unlock()
+	if awaiting {
 		progressHeld = true
 		return
 	}

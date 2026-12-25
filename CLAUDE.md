@@ -19,6 +19,7 @@ off by default. **Do not treat the compensation code as the normal path.**
 ```bash
 scripts/build.sh         # both binaries into the repository root
 go test ./...            # all green as of September 2026; keep it that way
+go test -race ./...      # what GitHub runs; needs a C compiler. Run it before you finish
 go vet ./...
 ```
 
@@ -183,7 +184,8 @@ used when the variable is unset, for models and for `Web.search`) and
 `~/.kvit-coder/tools.yaml` (whether `Web.search` and `Web.fetch` are on,
 unless the file sets `enabled:` itself), in `internal/config/userfiles.go`.
 `KVIT_CODER_SHELL_DEFAULT_TIMEOUT` and `KVIT_CODER_SHELL_MAX_TIMEOUT` in the
-environment win over the file's two shell time limits; Kvit Works sets them. A test
+environment win over the file's two shell time limits, and
+`KVIT_CODER_SUBAGENT_TIMEOUT` over `subagent.timeout_s`; Kvit Works sets them. A test
 that calls `Load` would see the machine's own files, which is why
 `internal/config` and `internal/tui` have a `TestMain` that points `HOME` at
 an empty directory. kcu never writes `config.yaml`. An `llm:` block still

@@ -517,10 +517,12 @@ func (r *Runner) executeToolWithTimeout(
 ) (content string, images []llm.ImagePart, toolErr error, duration time.Duration, cancelled bool) {
 	toolStart := time.Now()
 	progressDone := make(chan bool)
+	progressEnded := make(chan struct{})
 	dotCount := 0
 	// Tool marks are dots; the model thinking between tools ticks colons
 	// (see callLLM), so a dot row under a call line is this tool running.
 	go func() {
+		defer close(progressEnded)
 		ticker := time.NewTicker(1 * time.Second)
 		defer ticker.Stop()
 		for {
@@ -570,7 +572,7 @@ func (r *Runner) executeToolWithTimeout(
 	}
 	duration = time.Since(toolStart)
 	close(progressDone)
-	time.Sleep(10 * time.Millisecond)
+	<-progressEnded
 	state.totalToolTime += duration
 
 	// Check if context was cancelled
