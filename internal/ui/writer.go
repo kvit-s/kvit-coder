@@ -10,6 +10,7 @@ import (
 
 	"github.com/fatih/color"
 
+	"github.com/kvit-s/kvit-coder/internal/llm"
 	"github.com/kvit-s/kvit-coder/internal/markdown"
 	"github.com/kvit-s/kvit-coder/internal/procutil"
 	"github.com/kvit-s/kvit-coder/internal/report"
@@ -67,6 +68,9 @@ type JSONStats struct {
 	CacheReadTokens  int     `json:"cache_read_tokens,omitempty"`
 	TotalCost        float64 `json:"total_cost_usd,omitempty"`
 	CacheDiscount    float64 `json:"cache_discount_usd,omitempty"`
+	// TurnCost is what the turn cost as the endpoint's replies say, which
+	// OpenCode's do. TotalCost is OpenRouter's, asked for after each request.
+	TurnCost *JSONTurnCost `json:"turn_cost,omitempty"`
 	// The turn's peak context, and the window it was measured against, so a
 	// consumer of the document can tell a small turn from a near-full one.
 	ContextUsed   int   `json:"context_used"`
@@ -77,6 +81,23 @@ type JSONStats struct {
 	// EndedDetail says more where there is more to say; see docs/cli.md.
 	Ended       string `json:"ended"`
 	EndedDetail string `json:"ended_detail,omitempty"`
+}
+
+// JSONTurnCost is llm.TurnCost in the document's own naming. An amount that is
+// not known for every request is left out.
+type JSONTurnCost struct {
+	APIUSD        *float64 `json:"api_usd,omitempty"`
+	ChargedUSD    *float64 `json:"charged_usd,omitempty"`
+	BillingSource string   `json:"billing_source,omitempty"`
+	Allowance     *float64 `json:"allowance,omitempty"`
+}
+
+// JSONTurnCostOf is what a turn cost, for the document; nil for nil.
+func JSONTurnCostOf(c *llm.TurnCost) *JSONTurnCost {
+	if c == nil {
+		return nil
+	}
+	return &JSONTurnCost{APIUSD: c.APIUSD, ChargedUSD: c.ChargedUSD, BillingSource: c.BillingSource, Allowance: c.Allowance}
 }
 
 // Writer provides formatted output with consistent prefixes and optional colors.

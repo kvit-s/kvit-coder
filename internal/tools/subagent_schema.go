@@ -36,6 +36,9 @@ const StructuredOutputToolName = "structured_output"
 const (
 	schemaUnsatisfiedLabel = "[schema_unsatisfied: no valid structured_output call after %d follow-ups; what follows is the partial summary]"
 	summaryMissingLabel    = "[summary_missing: the child returned no text after %d follow-ups]"
+	// For a child that was stopped, which gets no follow-up.
+	schemaStoppedLabel  = "[schema_unsatisfied: the child was stopped before a valid structured_output call; what follows is the partial summary]"
+	summaryStoppedLabel = "[summary_missing: the child was stopped before it had written one]"
 )
 
 // hasOutputSchema reports whether the caller supplied an output_schema.

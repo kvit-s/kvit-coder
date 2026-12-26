@@ -21,7 +21,7 @@ are for; this file is the reference.
 | `--project-instructions <path>` | Read this file as the [project instructions](mcp.md#project-instructions) for this run, in place of `CLAUDE.md` or `AGENTS.md` in the launch directory. A relative path resolves from the launch directory; a file that does not exist ends the run with exit status 1 | `agent.project_instructions.path` |
 | `--no-project-instructions` | Load no project instructions file for this run, whatever the config says | false |
 | `-log <path>` | Log file (empty to disable) | `~/.kvit-coder/logs/kvit-coder.log` (`%USERPROFILE%\.kvit-coder\logs\kvit-coder.log` on Windows) |
-| `--json` | Structured JSON output to stderr | false |
+| `--json` | One JSON document on standard output instead of text: the answer and the turn's figures | false |
 | `--structured` | End the turn with a structured report instead of prose (a validated JSON report; see `Report` in the tool list) | false |
 | `--until-done` | End the turn only when the model calls `Finish`; a reply with no tool call, whatever it says, is answered by telling the model to go on (see [Ending only on Finish](#ending-only-on-finish)). Cannot be combined with `--structured` | false |
 | `-s <name>` | Continue or create named session | - |
@@ -35,7 +35,23 @@ are for; this file is the reference.
 | `--version` | Show version info | - |
 
 A `-p` turn, and so each turn in `kvit-coder-ui`, ends with the session's name
-and title and the context in use. When the model is served on an OpenCode Go
+and title and the context in use. When the endpoint says what each request
+costs, as OpenCode does, a line gives what the turn cost: its price at the
+models' API rates, what was charged for it, and what paid. The two amounts are
+one when they are the same, and the line is left out when neither is known:
+
+```
+Cost: $0.0123 at API prices, $0 charged (Go plan)
+Cost: $1.26 charged (balance)
+```
+
+`--json` has the same in `stats.turn_cost`, with the fields `api_usd`,
+`charged_usd`, `billing_source` and `allowance`. They mean what `apiUsd` and the
+others do in [What a turn cost](#what-a-turn-cost), and are left out in the same
+cases. `stats.total_cost_usd` is OpenRouter's figure, asked for with
+[`llm.generation_stats`](configuration.md).
+
+When the model is served on an OpenCode Go
 subscription (a `base_url` of `https://opencode.ai/zen/go/v1`), a last line
 gives the subscription's limits as they stand after the turn, asked of
 OpenCode's `GET …/go/v1/usage`, with reset times in local time:
@@ -139,6 +155,37 @@ The check reads the wording of the reply, so it can be wrong both ways. A reply
 taken for unfinished that was the answer costs one more request, to which the
 model answers with its answer again. A progress note worded unlike any of the
 patterns is taken for the answer, as every reply without a call was before.
+
+**Subagents still working.** When a reply would end the turn while subagents
+started with `Subagent.start` are working, or before the model has read what a
+finished one found, kvit-coder tells the model which, in a `<system-reminder>`,
+and the turn goes on:
+
+```
+Your turn would end now, with subagents you have not heard from:
+- sub1 (find auth flow): still running
+- sub2 (list the callers): finished, its result not read
+```
+
+`Report` and `Finish`, which end a turn too, are refused with the same words. The
+model can wait for the results or stop a subagent it does not need. It is told
+at most twice in a row while subagents work and it does nothing about them, and
+once of a finished one it did not read. After that the turn ends as it would
+have, and the subagents still working are stopped. The tokens of subagents the
+model never read are in the turn's figures all the same.
+
+A stopped subagent may leave files half edited, so the warning says what each had
+changed. The session's history gets it too, and the model is told at the start of
+the next turn, so that it can check that work:
+
+```
+subagents still at work were stopped when the turn ended: fix auth flow (it had changed internal/auth/login.go, and run commands that may have changed others)
+```
+
+Files are those the subagent wrote with its editing tools, at most ten by name.
+What a command changed is not known, so only that commands ran is said. The
+result of `Subagent.kill` says the same, and so does the result of a subagent
+that was killed, ran out of time or iterations, or was cut short with its turn.
 
 **Where else the ending appears.** `--json` puts it in its document, as
 `stats.ended` and `stats.ended_detail`, and prints no `ended:` line. Under
@@ -332,7 +379,8 @@ and writes its output into its tool result.
   `_meta.kvit.planUsage`: one object per window, `five_hour`, `seven_day` and
   `monthly`, each with `utilization` (0 to 1), `resetsAt`, `status`
   (`allowed` or `rejected`) and `at`, the time kvit-coder read it, in UTC to
-  the millisecond. The answer gives `end_turn`, `max_turn_requests`
+  the millisecond. What the turn itself cost is in the same update, described
+  [below](#what-a-turn-cost). The answer gives `end_turn`, `max_turn_requests`
   when the iteration budget ran out, or `cancelled` after `session/cancel`; a
   turn that failed is answered with an error giving the reason. Its
   `_meta.kvit.ended` and `_meta.kvit.endedDetail` say how the turn ended in the
@@ -348,6 +396,19 @@ and writes its output into its tool result.
   not name, or whose block has no `uri`, follows the text. The session keeps
   each picture's path, so a resumed session sends its pictures in the same
   places.
+- A command `Shell.start` runs in the background is announced with an
+  `async_task_spawned` update, and its end with `async_task_state_update`
+  (`completed`, `failed` or `stopped`). When `Shell.start` was called through
+  `Batch` or a tool group, `toolCallId` is the id of that call, and several
+  commands can have the same one. A command `Observe.add` repeats is not
+  announced, since it runs until it is killed. When a command ends by itself, the end is
+  reported once the model has been told of it. If the prompt has been answered by
+  then, or is on its last request, the model is woken: it goes on in the same
+  session, its messages arrive as updates outside any prompt, and the command's
+  end is reported after everything that pass sent. So a client that waits for
+  its commands before it closes the session has the model's reply to each. A
+  turn that was cancelled or failed wakes nothing for a command that ended
+  during it; the model is told at the next prompt.
 - A shell command that needs permission, a path outside the workspace, and a
   Model Context Protocol tool not yet allowed are asked about with
   `session/request_permission`, offering "Allow once", "Allow for this
@@ -359,7 +420,8 @@ and writes its output into its tool result.
   `_meta.kvit.parentToolCallId`, and a `kvit_subagent_update` with that call's
   `toolCallId`, `state` (`running`, `completed`, `failed` or `stopped`), `tokens`
   and `elapsedMs` at the child's start, after each of its requests and at its
-  end, the last with `report`. A child started through `Batch` is not reported,
+  end, the last with `report`. When the child was stopped before it had finished,
+  `report` begins with what it had changed. A child started through `Batch` is not reported,
   since no call the client knows stands for it.
 - When the client declares `elicitation.form` in `initialize`, the `Question`
   tool puts each call's questions to it as one `elicitation/create` form, a
@@ -397,6 +459,52 @@ and writes its output into its tool result.
   and a reloaded session does not show it as something the person said.
   With the key the system prompt and the `Question` tool's description say
   that such a question is not asking permission; without it nothing changes.
+
+#### What a turn cost
+
+OpenCode says in each reply what the request cost
+([its documentation](https://opencode.ai/docs/console/api/inference/#cost)).
+kvit-coder adds that up over the turn and sends it in `usage_update`, under
+`_meta.kvit.turnCost`:
+
+```json
+{"apiUsd": 1.25, "chargedUsd": 0, "billingSource": "go", "allowance": 0.12}
+```
+
+| Field | Meaning |
+|---|---|
+| `apiUsd` | The price of the turn's requests at the models' API rates, in US dollars (OpenCode's `list_cost`), whoever paid |
+| `chargedUsd` | What was charged for them, in US dollars (`cost`). `0` for requests a Go subscription covers |
+| `billingSource` | What paid: `free`, `balance`, `go`, `go-plus` or `byok` (your own provider key), or `mixed` when the requests differ |
+| `allowance` | Go only: how much of the plan's monthly allowance they used, in dollars of the plan's monthly limit. This is neither a share from 0 to 1 nor an API price: each model has a monthly limit of its own, so the same dollar of usage takes more of the allowance on one model than on another. Left out when `billingSource` is `mixed` |
+
+- It covers one turn: every request made for the prompt, once each, with those
+  of subagents, compaction and the session's title. A pass that a background
+  process wakes after the prompt was answered adds to the same turn.
+- It is sent just before a question is put to the person (a `Question` form, a
+  permission request, or a call of `ask_user` on the client's MCP server named
+  `kvit-works`), again if a subagent's request changes it while the question
+  waits, and when the turn ends, failed or not. Each one replaces the one
+  before it.
+- A field is left out when it is not known for every request, and is never the
+  sum of some. An empty object says that nothing is known, whatever was sent
+  before. That is so while a request is under way, once one was cancelled or
+  broke off after the endpoint took it, and when a reply gave no price. A
+  request the endpoint refused with an error status is taken as free.
+  `chargedUsd` is also left out when OpenCode only estimates what your own
+  provider will charge (`estimated`).
+- A subagent still running in the background when the turn ends is stopped, after
+  the model was reminded of it (see [How a turn ended](#how-a-turn-ended)). The
+  request it is waiting on has up to 20 seconds to be answered, so that its cost
+  is known; after that, and at once when the turn was cancelled, it is broken
+  off.
+- A model served from this machine or a private network address has no API
+  price, so its requests are left out of the sum, unless that server gives
+  prices itself.
+- An endpoint that does not give costs this way has no `turnCost`. The `cost`
+  field of `usage_update`, the session's cost so far, is still what OpenRouter
+  reports with [`llm.generation_stats`](configuration.md) on, and does not
+  include what OpenCode charged.
 
 ### kvit-coder auth
 

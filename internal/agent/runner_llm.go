@@ -309,6 +309,7 @@ func (r *Runner) processLLMResponse(ctx context.Context, resp *llm.ChatResponse,
 	}
 	if state.totalTokens > state.agentStats.MaxContextUsed {
 		state.agentStats.MaxContextUsed = state.totalTokens
+		r.contextUsed.Store(int64(state.totalTokens))
 	}
 	r.checkContextBudget(promptTokens, state)
 	r.checkThinkingArrives(state)
@@ -452,11 +453,12 @@ func (r *Runner) checkThinkingArrives(state *runState) {
 }
 
 // trailingResults is the positions of the tool results that end the
-// conversation, counting from the last, with the picture messages after them
-// passed over: those come after a reply's results (releaseHeldImages).
+// conversation, counting from the last, with the messages kvit-coder puts after
+// them passed over: a reply's pictures (releaseHeldImages) and what a background
+// process has said since (drainInbox).
 func trailingResults(msgs []llm.Message) []int {
 	j := len(msgs) - 1
-	for j >= 0 && isAttachment(msgs[j]) {
+	for j >= 0 && (isAttachment(msgs[j]) || msgs[j].Role == llm.RoleUser && IsReminder(msgs[j].Content)) {
 		j--
 	}
 	var out []int

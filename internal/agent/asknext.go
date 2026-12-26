@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
-	"strings"
 
 	"github.com/kvit-s/kvit-coder/internal/llm"
 	"github.com/kvit-s/kvit-coder/internal/mcp"
@@ -44,19 +43,6 @@ const askNextReminder = "<system-reminder>\n" +
 	"If nothing could follow, end with a last line `No follow-up: <why>.` instead.\n" +
 	"</system-reminder>"
 
-// askNextMark is the part of askNextReminder that names it, which
-// IsAskNextReminder looks for so a session written with older wording is
-// still recognised.
-const askNextMark = "ended without asking what to do next"
-
-// IsAskNextReminder reports whether a user message in a session's history is
-// the reminder to ask what to do next. It is kvit-coder's, not the person's,
-// so a client replaying the session leaves it out.
-func IsAskNextReminder(content string) bool {
-	content = strings.TrimSpace(content)
-	return strings.HasPrefix(content, "<system-reminder>") && strings.Contains(content, askNextMark)
-}
-
 // clientQuestionTool is the client's own question tool: ask_user on the MCP
 // server Kvit Works names kvit-works in mcpServers.
 var clientQuestionTool = mcp.NamespacedName("kvit-works", "ask_user")
@@ -66,6 +52,10 @@ var clientQuestionTool = mcp.NamespacedName("kvit-works", "ask_user")
 func isQuestionTool(name string) bool {
 	return name == "Question" || name == clientQuestionTool
 }
+
+// AsksQuestion reports whether a call asks the person a question, for a caller
+// that has something to do before one is asked.
+func (r *Runner) AsksQuestion(tc llm.ToolCall) bool { return r.asksQuestion(tc) }
 
 // asksQuestion reports whether a call asks the person a question: Question,
 // the client's ask_user, or a Batch holding either.

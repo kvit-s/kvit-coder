@@ -187,6 +187,62 @@ func FormatPlanUsage(windows []llm.PlanWindow, now time.Time) string {
 	return strings.Join(parts, " · ")
 }
 
+// FormatTurnCost is what a turn cost on one line: its price at the models' API
+// rates and what was charged for it, e.g. "$0.0123 at API prices, $0 charged
+// (Go plan)", or "$0.0123 charged (balance)" when the two are the same. "" when
+// neither is known.
+func FormatTurnCost(c *llm.TurnCost) string {
+	if c == nil {
+		return ""
+	}
+	var parts []string
+	same := c.APIUSD != nil && c.ChargedUSD != nil && *c.APIUSD == *c.ChargedUSD
+	if c.APIUSD != nil && !same {
+		parts = append(parts, formatDollars(*c.APIUSD)+" at API prices")
+	}
+	if c.ChargedUSD != nil {
+		parts = append(parts, formatDollars(*c.ChargedUSD)+" charged")
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	line := strings.Join(parts, ", ")
+	if source := billingLabel(c.BillingSource); source != "" {
+		line += " (" + source + ")"
+	}
+	return line
+}
+
+func billingLabel(source string) string {
+	switch source {
+	case "go":
+		return "Go plan"
+	case "go-plus":
+		return "Go Plus plan"
+	case "free":
+		return "free model"
+	case "byok":
+		return "your own provider key"
+	case llm.MixedBilling:
+		return "paid for in more than one way"
+	}
+	return source
+}
+
+// formatDollars shows an amount to the cent from ten cents up, and to a
+// hundredth of one below that, where most turns are.
+func formatDollars(amount float64) string {
+	switch {
+	case amount <= 0:
+		return "$0"
+	case amount < 0.0001:
+		return "under $0.0001"
+	case amount < 0.1:
+		return fmt.Sprintf("$%.4f", amount)
+	}
+	return fmt.Sprintf("$%.2f", amount)
+}
+
 func planWindowLabel(name string) string {
 	switch name {
 	case "five_hour":

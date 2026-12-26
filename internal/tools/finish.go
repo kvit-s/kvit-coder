@@ -79,6 +79,9 @@ func (t *FinishTool) Call(ctx context.Context, args json.RawMessage) (any, error
 		return nil, RuntimeErrorf("Finish needs a summary: say what you did and where the results are, " +
 			"then call it again.")
 	}
+	if held := t.toolCtx.Subagents().BeforeEnd(); held != "" {
+		return nil, RuntimeErrorf("Not finished yet. %s Then call Finish again.", held)
+	}
 	t.toolCtx.Finish(summary)
 	return map[string]any{
 		"finished": true,

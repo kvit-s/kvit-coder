@@ -84,6 +84,10 @@ func (t *ReportTool) Call(ctx context.Context, args json.RawMessage) (any, error
 		return nil, t.reject(problems, report.BuriedProposalHint(&rep))
 	}
 
+	// Not one of the report's faults, so it is not counted as a repair.
+	if held := t.toolCtx.Subagents().BeforeEnd(); held != "" {
+		return nil, RuntimeErrorf("The report was not taken yet. %s Then call Report again.", held)
+	}
 	t.toolCtx.AcceptReport(&rep)
 	return map[string]any{
 		"accepted":    true,

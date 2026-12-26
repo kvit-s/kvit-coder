@@ -148,6 +148,17 @@ func (tl *Timeline) TurnSpans() []TurnSpan {
 	return spans
 }
 
+// SubagentsStopped is what the latest turn's notice says of the subagents its end
+// stopped, "" when it stopped none.
+func (tl *Timeline) SubagentsStopped() string {
+	for _, n := range tl.noticesOf(len(tl.Turns) - 1) {
+		if which, ok := strings.CutPrefix(n, NoticeSubagentsStopped+": "); ok {
+			return which
+		}
+	}
+	return ""
+}
+
 func (tl *Timeline) noticesOf(turn int) []string {
 	var out []string
 	for _, nt := range tl.Notices {

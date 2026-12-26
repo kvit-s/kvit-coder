@@ -77,6 +77,10 @@ type SubagentRunParams struct {
 	ToolCtx     *ToolContext
 	// Report, when set, is told what the child does as it does it.
 	Report SubagentReport
+	// Stop, when closed, asks the child to end as soon as the request it is
+	// waiting on has been answered: what its tools are doing is cancelled,
+	// and it runs no further call and makes no further request.
+	Stop <-chan struct{}
 }
 
 // SubagentReport is told what one child does, for a client that shows it. A
@@ -113,6 +117,14 @@ type SubagentRunResult struct {
 	CompletionTokens int
 	Cost             float64
 	Model            string
+	// Changed says what the child had changed, for one that was stopped before
+	// it had finished (changedBy). The tool sets it, not the loop.
+	Changed string
+}
+
+// unfinished reports whether the child was stopped before it had finished.
+func (r SubagentRunResult) unfinished() bool {
+	return r.Killed || r.TimedOut || r.BudgetExhausted
 }
 
 // SubRunner drives a child loop synchronously inside the turn's process.
@@ -192,12 +204,16 @@ type SubagentTool struct {
 	reporter func(callID, description string) SubagentReport
 
 	// Background-child pool (phase 3, spec/subagents.md 5.6). Handles live
-	// in memory only: one process per turn means they die with the turn,
-	// so there is nothing to persist and nothing to reap beyond cancelling.
+	// in memory only and are the turn's: StopChildren ends the children still
+	// running when it is over, so there is nothing to persist.
 	poolMu  sync.Mutex
 	handles map[string]*subagentChild
 	seq     int
 	running int
+	// endReminders counts the times in a row the model was held back from
+	// ending its turn while children ran (BeforeEnd). Starting a child or
+	// asking after one starts it again.
+	endReminders int
 }
 
 // NewSubagentTool builds the tool. The parent registry it filters at Call
@@ -205,7 +221,11 @@ type SubagentTool struct {
 // holds this tool. The child-loop driver is set with SetRunner after the
 // agent Runner exists (turn setup), breaking the tools->agent import cycle.
 func NewSubagentTool(cfg *config.Config, toolCtx *ToolContext, tempMgr *TempFileManager) *SubagentTool {
-	return &SubagentTool{cfg: cfg, toolCtx: toolCtx, tempMgr: tempMgr, handles: make(map[string]*subagentChild)}
+	t := &SubagentTool{cfg: cfg, toolCtx: toolCtx, tempMgr: tempMgr, handles: make(map[string]*subagentChild)}
+	if toolCtx != nil {
+		toolCtx.subagents = t
+	}
+	return t
 }
 
 // SetRegistry gives the tool the parent registry it filters at Call time.
@@ -475,13 +495,23 @@ func (t *SubagentTool) Call(ctx context.Context, args json.RawMessage) (any, err
 		return nil, WrapAsRuntime(err)
 	}
 
+	stopped := func() bool { return callCtx.Err() != nil }
 	if wantSchema {
-		result = t.enforceSchema(callCtx, runner, sess, prep.capture, result)
+		result = t.enforceSchema(callCtx, runner, sess, prep.capture, result, stopped)
 	} else {
-		result = t.nudgeEmptySummary(callCtx, runner, sess, result)
+		result = t.nudgeEmptySummary(callCtx, runner, sess, result, stopped)
+	}
+	ended := SubagentEndCompleted
+	if ctx.Err() != nil {
+		// The turn was stopped, and the child with it.
+		result.Killed, result.TimedOut = true, false
+		ended = SubagentEndStopped
+	}
+	if result.unfinished() {
+		result.Changed = t.changedBy(prep.childCtx)
 	}
 	if report != nil {
-		report.Ended(SubagentEndCompleted, result)
+		report.Ended(ended, result)
 	}
 
 	t.finishCollect(prep.childCtx)
@@ -569,12 +599,43 @@ func (t *SubagentTool) finishCollect(childCtx *ToolContext) {
 	}
 }
 
+// maxChangedNamed is how many of a stopped child's files are named.
+const maxChangedNamed = 10
+
+// changedBy says what a child has changed so far, "" for nothing: the files it
+// wrote, named from the workspace, and whether it ran commands, whose changes
+// are not known. It is for a child that was stopped, whose work on them may be
+// half done.
+func (t *SubagentTool) changedBy(childCtx *ToolContext) string {
+	files := childCtx.EditedPaths()
+	for i, path := range files {
+		files[i] = displayPathFrom(t.cfg.Workspace.Root, path)
+	}
+	if more := len(files) - maxChangedNamed; more > 0 {
+		files = append(files[:maxChangedNamed], fmt.Sprintf("%d more files", more))
+	}
+	list := strings.Join(files, ", ")
+	if n := len(files); n > 1 {
+		list = strings.Join(files[:n-1], ", ") + " and " + files[n-1]
+	}
+	switch ran := childCtx.RanChangingCommand(); {
+	case list == "" && !ran:
+		return ""
+	case list == "":
+		return "it had run commands that may have changed files"
+	case ran:
+		return "it had changed " + list + ", and run commands that may have changed others"
+	}
+	return "it had changed " + list
+}
+
 // enforceSchema runs the structured_output follow-up loop: up to maxNudges
 // continuations demanding the missing call, carrying the previous
 // attempt's failures. A filed value becomes the canonical JSON result;
-// still missing afterwards, a labeled result with the partial summary.
-func (t *SubagentTool) enforceSchema(ctx context.Context, runner SubRunner, sess *SubagentSession, capture *StructuredOutputCapture, result SubagentRunResult) SubagentRunResult {
-	for i := 0; i < maxNudges; i++ {
+// still missing afterwards, a labeled result with the partial summary. A child
+// that was stopped, which stopped reports, is asked nothing more.
+func (t *SubagentTool) enforceSchema(ctx context.Context, runner SubRunner, sess *SubagentSession, capture *StructuredOutputCapture, result SubagentRunResult, stopped func() bool) SubagentRunResult {
+	for i := 0; i < maxNudges && !stopped(); i++ {
 		if called, _, _ := capture.Snapshot(); called {
 			break
 		}
@@ -587,6 +648,8 @@ func (t *SubagentTool) enforceSchema(ctx context.Context, runner SubRunner, sess
 	}
 	if called, value, _ := capture.Snapshot(); called {
 		result.Text = string(value)
+	} else if stopped() {
+		result.Text = schemaStoppedLabel + "\n" + result.Text
 	} else {
 		result.Text = fmt.Sprintf(schemaUnsatisfiedLabel, maxNudges) + "\n" + result.Text
 	}
@@ -594,9 +657,10 @@ func (t *SubagentTool) enforceSchema(ctx context.Context, runner SubRunner, sess
 }
 
 // nudgeEmptySummary re-prompts a silent child for the summary it owes, up
-// to maxNudges times. Still empty afterwards, a labeled result.
-func (t *SubagentTool) nudgeEmptySummary(ctx context.Context, runner SubRunner, sess *SubagentSession, result SubagentRunResult) SubagentRunResult {
-	for i := 0; i < maxNudges && strings.TrimSpace(result.Text) == ""; i++ {
+// to maxNudges times. Still empty afterwards, a labeled result. A child that was
+// stopped, which stopped reports, is asked nothing more.
+func (t *SubagentTool) nudgeEmptySummary(ctx context.Context, runner SubRunner, sess *SubagentSession, result SubagentRunResult, stopped func() bool) SubagentRunResult {
+	for i := 0; i < maxNudges && strings.TrimSpace(result.Text) == "" && !stopped(); i++ {
 		cont, err := runner.ContinueSubagent(ctx, sess, emptyNudgePrompt)
 		if err != nil {
 			break
@@ -605,6 +669,9 @@ func (t *SubagentTool) nudgeEmptySummary(ctx context.Context, runner SubRunner, 
 	}
 	if strings.TrimSpace(result.Text) == "" {
 		result.Text = fmt.Sprintf(summaryMissingLabel, maxNudges)
+		if stopped() {
+			result.Text = summaryStoppedLabel
+		}
 	}
 	return result
 }
@@ -630,6 +697,9 @@ func (t *SubagentTool) shapeResult(result SubagentRunResult, parsed *subagentArg
 		},
 	}
 	text := result.Text
+	if result.Changed != "" {
+		text = "[before it was stopped, " + result.Changed + "; that work may be half done]\n" + text
+	}
 	if result.BudgetExhausted {
 		text = "[budget_exhausted: the child ran out of iterations; what follows is its partial summary]\n" + text
 	}

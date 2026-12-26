@@ -20,6 +20,7 @@ import (
 	"github.com/kvit-s/kvit-coder/internal/acp"
 	"github.com/kvit-s/kvit-coder/internal/config"
 	"github.com/kvit-s/kvit-coder/internal/inbox"
+	"github.com/kvit-s/kvit-coder/internal/llm"
 	"github.com/kvit-s/kvit-coder/internal/mcp"
 	"github.com/kvit-s/kvit-coder/internal/procs"
 	"github.com/kvit-s/kvit-coder/internal/repl"
@@ -193,6 +194,11 @@ type acpSession struct {
 	// watches them between prompts.
 	tasks    map[string]bool
 	watching bool
+	// costs has what the current turn's requests have cost. A prompt starts
+	// a new one, and the passes its background processes wake add to it: the
+	// client keeps the turn open for them, and each snapshot it is sent
+	// replaces the one before.
+	costs *llm.CostMeter
 }
 
 // ---- requests ------------------------------------------------------------
@@ -621,7 +627,7 @@ func (a *acpAgent) stopTask(params json.RawMessage) (any, error) {
 	if err := registry.Kill(p.AsyncTaskID); err != nil {
 		return nil, acp.Errorf(acp.CodeInvalidParams, "%v", err)
 	}
-	(&turnReporter{a: a, s: s, procs: registry}).reportTasks()
+	(&turnReporter{a: a, s: s, procs: registry}).reportTasks(nil)
 	return struct{}{}, nil
 }
 
@@ -650,7 +656,7 @@ func sessionProcesses(name string) (*procs.Registry, string, error) {
 // runs with no prompt, as --wake does, its messages sent as updates outside
 // any prompt. A process's end is reported after the pass it woke, so a client
 // that waits for its tasks sees the model's answer to it first. The watch ends
-// when no announced process runs.
+// when every announced process has been reported ended.
 func (a *acpAgent) watchTasks(s *acpSession) {
 	s.mu.Lock()
 	if s.watching || len(s.tasks) == 0 || a.serveCtx == nil {
@@ -662,11 +668,6 @@ func (a *acpAgent) watchTasks(s *acpSession) {
 	a.watchers.Add(1)
 	go func() {
 		defer a.watchers.Done()
-		defer func() {
-			s.mu.Lock()
-			s.watching = false
-			s.mu.Unlock()
-		}()
 		ticker := time.NewTicker(watchInterval)
 		defer ticker.Stop()
 		for {
@@ -677,10 +678,14 @@ func (a *acpAgent) watchTasks(s *acpSession) {
 			}
 			s.mu.Lock()
 			pending, busy := len(s.tasks), s.cancel != nil
-			s.mu.Unlock()
 			if pending == 0 {
+				// Said under the same lock, so a prompt that announces a
+				// process from here on starts a watch of its own.
+				s.watching = false
+				s.mu.Unlock()
 				return
 			}
+			s.mu.Unlock()
 			if busy {
 				// A prompt is running; its own loop reads the registry.
 				continue
@@ -690,6 +695,10 @@ func (a *acpAgent) watchTasks(s *acpSession) {
 				continue
 			}
 			registry.Reconcile()
+			// Read before the events, so that the end of each of these is
+			// among them. One that ends after this waits for the next look:
+			// reported now, its end would reach the client and not the model.
+			ended := s.endedTasks(registry)
 			events := registry.Events()
 			wakes := false
 			for _, text := range events {
@@ -705,9 +714,25 @@ func (a *acpAgent) watchTasks(s *acpSession) {
 			if wakes {
 				a.wake(s)
 			}
-			(&turnReporter{a: a, s: s, procs: registry}).reportTasks()
+			(&turnReporter{a: a, s: s, procs: registry}).reportTasks(ended)
 		}
 	}()
+}
+
+// endedTasks is the announced processes that have ended, by registry id.
+func (s *acpSession) endedTasks(registry *procs.Registry) map[string]bool {
+	ended := map[string]bool{}
+	s.mu.Lock()
+	for id := range s.tasks {
+		ended[id] = true
+	}
+	s.mu.Unlock()
+	for id := range ended {
+		if info, err := registry.Status(id); err == nil && info.Running() {
+			delete(ended, id)
+		}
+	}
+	return ended
 }
 
 // eventProcess is the registry id a process event is about: every event
@@ -746,7 +771,7 @@ func (a *acpAgent) wake(s *acpSession) {
 		s.cancel = nil
 		s.mu.Unlock()
 	}()
-	if _, err := a.runPrompt(ctx, s, "", nil); err != nil {
+	if _, err := a.runPrompt(ctx, s, "", nil, true); err != nil {
 		fmt.Fprintf(a.opts.Log, "kvit-coder acp: a pass woken by a background process failed: %v\n", err)
 	}
 }
@@ -1189,6 +1214,7 @@ func (a *acpAgent) prompt(ctx context.Context, params json.RawMessage) (any, err
 		return nil, acp.Errorf(acp.CodeInvalidRequest, "a prompt is already running in session %q", s.id)
 	}
 	s.cancel, s.cancelled = cancel, false
+	s.costs = llm.NewCostMeter()
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
@@ -1204,12 +1230,14 @@ func (a *acpAgent) prompt(ctx context.Context, params json.RawMessage) (any, err
 	if err := a.writeSession(s); err != nil {
 		return nil, err
 	}
-	result, err := a.runPrompt(ctx, s, text, images)
+	result, err := a.runPrompt(ctx, s, text, images, false)
 	a.watchTasks(s)
 	return result, err
 }
 
-func (a *acpAgent) runPrompt(ctx context.Context, s *acpSession, text string, images []acpImage) (any, error) {
+// runPrompt runs one turn of the loop. woken is set for a pass with no prompt,
+// which a background process woke (wake).
+func (a *acpAgent) runPrompt(ctx context.Context, s *acpSession, text string, images []acpImage, woken bool) (any, error) {
 	s.mu.Lock()
 	model, cwd, extra, policy, askNext := s.model, s.cwd, s.extraPrompt, s.policy, s.askNext
 	servers := append([]config.MCPServerConfig(nil), s.mcpServers...)
@@ -1217,7 +1245,12 @@ func (a *acpAgent) runPrompt(ctx context.Context, s *acpSession, text string, im
 	if s.effort != nil {
 		effort = &stringFlag{set: true, val: *s.effort}
 	}
+	if s.costs == nil {
+		s.costs = llm.NewCostMeter()
+	}
+	costs := s.costs
 	s.mu.Unlock()
+	ctx = llm.ContextWithCostMeter(ctx, costs)
 
 	if !a.runIDPinned {
 		os.Setenv(session.RunIDVar, session.RunIDFor(s.id))
@@ -1266,10 +1299,19 @@ func (a *acpAgent) runPrompt(ctx context.Context, s *acpSession, text string, im
 		registry:  turn.registry,
 		toolCtx:   turn.toolCtx,
 		procs:     turn.procRegistry,
+		woken:     woken,
 		title:     func() string { return turn.sess.Meta().Title },
 		calls:     map[string]*reportedCall{},
+
+		costs:        costs,
+		contextUsed:  turn.runner.ContextUsed,
+		contextSize:  turn.cfg.LLM.Context,
+		asksQuestion: turn.runner.AsksQuestion,
 	}
+	costs.Watch(r.costChanged)
+	defer costs.Watch(nil)
 	turn.toolCtx.SetPermissionAsker(r.askShell)
+	turn.toolCtx.SetOnProcessStart(r.processStarted)
 	a.mu.Lock()
 	forms := a.forms
 	subagentWork := a.subagentWork
@@ -1310,20 +1352,30 @@ func (a *acpAgent) runPrompt(ctx context.Context, s *acpSession, text string, im
 	}
 
 	result, err := repl.RunTurn(turn.runCtx, turn.runner, writer, turn.cfg, turn.systemPrompt, text, false, turn.sess, instructions, prompted, r.observe)
-	// The turn's end stopped the processes started without `persistent`.
-	r.reportTasks()
 	r.sendTitle(turn.sess.Meta().Title)
 	if err != nil {
+		r.sendFailedTurnCost()
+		r.reportTasks(s.endedTasks(turn.procRegistry))
 		return nil, err
 	}
-	r.sendUsage(turn.cfg.LLM.Context, result.Stats.MaxContextUsed, turn.sess.Meta().Cost, result.PlanUsage)
+	r.sendUsage(result.Stats.MaxContextUsed, turn.sess.Meta().Cost, result.PlanUsage)
 
 	s.mu.Lock()
-	cancelled := s.cancelled
+	cancelled := s.cancelled || result.Cancelled
 	s.mu.Unlock()
+	// The turn's end stopped the processes started without `persistent`. One
+	// that ended by itself after the model's last look is left to watchTasks,
+	// which wakes the model for it, unless the person stopped the turn or it
+	// failed: its end then waits for the next prompt.
+	switch {
+	case cancelled || result.Failure != nil:
+		r.reportTasks(s.endedTasks(turn.procRegistry))
+	case !woken:
+		r.reportTasks(nil)
+	}
 	stop := "end_turn"
 	switch {
-	case cancelled || result.Cancelled:
+	case cancelled:
 		stop = "cancelled"
 	case result.Failure != nil:
 		return nil, result.Failure
@@ -1391,6 +1443,7 @@ func (r *turnReporter) requestPermission(title string) permissionOutcome {
 	if r.current == "" {
 		call["toolCallId"] = "permission-" + newID()
 	}
+	defer r.questionOpens()()
 	var answer struct {
 		Outcome struct {
 			Outcome  string `json:"outcome"`
@@ -1513,6 +1566,7 @@ func (r *turnReporter) askForm(ctx context.Context, questions []tools.FormQuesti
 	if r.current != "" {
 		params["toolCallId"] = r.current
 	}
+	defer r.questionOpens()()
 	var answer struct {
 		Action  string                     `json:"action"`
 		Content map[string]json.RawMessage `json:"content"`

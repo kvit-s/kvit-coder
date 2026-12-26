@@ -550,8 +550,10 @@ func (s *messagesStream) event(name string, data []byte) (bool, error) {
 			StopReason  string `json:"stop_reason"`
 		} `json:"delta"`
 		Usage *struct {
-			InputTokens  int `json:"input_tokens"`
-			OutputTokens int `json:"output_tokens"`
+			InputTokens  int             `json:"input_tokens"`
+			OutputTokens int             `json:"output_tokens"`
+			Cost         json.RawMessage `json:"cost"`
+			OpenCode     json.RawMessage `json:"opencode"`
 		} `json:"usage"`
 	}
 	if name == "ping" {
@@ -595,6 +597,9 @@ func (s *messagesStream) event(name string, data []byte) (bool, error) {
 			}
 			if e.Usage.InputTokens > 0 {
 				s.reply.Usage.InputTokens = e.Usage.InputTokens
+			}
+			if len(e.Usage.OpenCode) > 0 {
+				s.reply.Usage.Cost, s.reply.Usage.OpenCode = e.Usage.Cost, e.Usage.OpenCode
 			}
 		}
 	case "message_stop":

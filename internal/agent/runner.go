@@ -8,6 +8,8 @@ import (
 
 	"fmt"
 
+	"sync/atomic"
+
 	"time"
 
 	"github.com/kvit-s/kvit-coder/internal/config"
@@ -44,6 +46,13 @@ type Runner struct {
 	// usage is told the tokens used so far after each request, for a child
 	// whose report wants them; see tools.SubagentReport.
 	usage func(promptTokens, completionTokens int)
+	// childOf is what a child was started for, nil for the turn's own loop.
+	childOf *string
+	// stop, for a child, is closed to ask it to end; see
+	// tools.SubagentRunParams.
+	stop <-chan struct{}
+	// contextUsed is what ContextUsed returns.
+	contextUsed atomic.Int64
 	// compactor rewrites the context when it nears the model's window, and
 	// notice records something that happened to the turn. Both are set by a
 	// caller with a session; see SetCompactor and SetNotice.
@@ -112,6 +121,9 @@ type RunResult struct {
 	// turn. Run leaves it empty; repl.RunTurn asks for it (Runner.PlanUsage)
 	// when the endpoint has a plan to ask about.
 	PlanUsage []llm.PlanWindow
+	// TurnCost is what the turn's requests cost, nil when the endpoint does
+	// not say. Run leaves it empty too; repl.RunTurn fills it in.
+	TurnCost *llm.TurnCost
 	// Ending is how the turn ended, and EndingDetail says more where there is
 	// more to say ("no tool call after 3 nudges", the error that ended it).
 	// A headless run prints both as its last line and sets its exit status
@@ -286,6 +298,7 @@ func (r *Runner) initRunState(rcfg RunConfig) *runState {
 // It returns the updated messages and stats after completion.
 func (r *Runner) Run(ctx context.Context, rcfg RunConfig) (*RunResult, error) {
 	state := r.initRunState(rcfg)
+	r.contextUsed.Store(0)
 
 	// Whatever is left unwritten when the loop ends goes to the session, on
 	// every path out of Run including an early error return.
@@ -308,6 +321,13 @@ func (r *Runner) Run(ctx context.Context, rcfg RunConfig) (*RunResult, error) {
 
 	for i := 0; i < maxIters; i++ {
 		r.logger.AgentIteration(i, 0)
+
+		if r.stopping() {
+			budgetExhausted = false
+			result.Cancelled = true
+			result.FinalMessages = state.messages
+			break
+		}
 
 		// Ask the background processes what has happened; whatever they say
 		// goes into the inbox, so an exit reaches the model the same way a
@@ -426,7 +446,9 @@ func (r *Runner) Run(ctx context.Context, rcfg RunConfig) (*RunResult, error) {
 		contextStr := ui.FormatContextStrWithProcs2(state.totalTokens, r.cfg.LLM.Context, ephemeral, persistent)
 		r.writer.Thinking(contextStr, assistantMsg.Content)
 
-		// Execute tool calls
+		// Execute tool calls. The reply was waited for even if the turn that
+		// started this subagent ended meanwhile; its calls are not run.
+		r.cancelWhenStopped(iterCtx, iterCancel)
 		toolResult := r.executeTools(iterCtx, assistantMsg.ToolCalls, state, rollbackPoint, promptTokens, completionTokens, requestCost, contextStr)
 
 		// Handle post-iteration processing
@@ -498,6 +520,11 @@ func (r *Runner) Run(ctx context.Context, rcfg RunConfig) (*RunResult, error) {
 	result.FinalMessages = state.messages
 	return result, nil
 }
+
+// ContextUsed is the most tokens a request of this run and its reply have
+// filled so far, which is Stats.MaxContextUsed once the run is over. It may be
+// called while the loop runs.
+func (r *Runner) ContextUsed() int { return int(r.contextUsed.Load()) }
 
 // ToolNames is what this run offered the model, for the record a session keeps
 // of the settings a turn ran with.

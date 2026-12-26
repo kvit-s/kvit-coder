@@ -104,8 +104,15 @@ func (r *Runner) handleFinalAnswer(
 	// The divider separates the step progress from the final answer and
 	// carries the turn timing, so nothing prints after the answer itself.
 	totalTime := time.Since(state.requestStartTime)
-	r.writer.Divider(turnStatsMessage(state, totalTime))
-	r.writer.Assistant(assistantMsg.Content)
+	if r.childOf != nil {
+		// A child's answer goes to the turn's model. Printed as an answer it
+		// would be taken for the turn's: by a script reading standard output,
+		// and in the --json document, where the last one written stands.
+		r.writer.Info(fmt.Sprintf("subagent %q answered:\n%s", *r.childOf, assistantMsg.Content))
+	} else {
+		r.writer.Divider(turnStatsMessage(state, totalTime))
+		r.writer.Assistant(assistantMsg.Content)
+	}
 
 	r.recordTurnTimes(state, totalTime)
 
@@ -211,7 +218,9 @@ func (r *Runner) handlePostIteration(
 
 	// Handle cancelled tools
 	if toolResult.toolsCancelled {
-		r.writer.Info("tool execution cancelled, back to prompt")
+		if !r.stopping() {
+			r.writer.Info("tool execution cancelled, back to prompt")
+		}
 
 		for k := toolResult.lastExecutedIdx + 1; k < len(assistantMsg.ToolCalls); k++ {
 			tc := assistantMsg.ToolCalls[k]
@@ -312,8 +321,8 @@ func (r *Runner) handleToolError(
 }
 
 // nudgeUnfinished decides whether a reply with no tool call stopped before the
-// work was done, and if so, while nudges remain, tells the model to go on and
-// reports true. When the nudges have run out it records the reply as the one
+// work was done, or leaves subagents working, and if so, while nudges remain,
+// tells the model to go on and reports true. When the nudges have run out it records the reply as the one
 // the turn ended on, and the turn ends as unfinished.
 func (r *Runner) nudgeUnfinished(finishReason string, msg *llm.Message, state *runState) bool {
 	var names []string
@@ -321,6 +330,12 @@ func (r *Runner) nudgeUnfinished(finishReason string, msg *llm.Message, state *r
 		names = r.registry.ToolCallNames()
 	}
 	v := classifyReply(msg.Content, finishReason, names)
+	// A turn whose subagents are still working would lose what they find. A
+	// reply such as "I'll report when they are done" announces a next step, and
+	// being told which subagents to wait for helps more than being told to go on.
+	if (v.kind == replyAnswer || v.kind == replyAnnounces) && r.remindOfSubagents(state) {
+		return true
+	}
 	if v.kind == replyAnswer {
 		state.unfinished = nil
 		return false

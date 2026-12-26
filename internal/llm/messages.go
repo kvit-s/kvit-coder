@@ -118,6 +118,11 @@ type messagesResponse struct {
 	Usage      struct {
 		InputTokens  int `json:"input_tokens"`
 		OutputTokens int `json:"output_tokens"`
+		// What the request cost, where the endpoint says; reportedCost reads
+		// it. Kept as it came, so that a streamed reply put back together
+		// has it as the whole one does.
+		Cost     json.RawMessage `json:"cost,omitempty"`
+		OpenCode json.RawMessage `json:"opencode,omitempty"`
 	} `json:"usage"`
 	Error *struct {
 		Type    string `json:"type"`

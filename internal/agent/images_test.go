@@ -254,13 +254,14 @@ func TestRefusedPicturesAreLeftOut(t *testing.T) {
 	}
 }
 
-func TestTrailingResultsPassOverPictures(t *testing.T) {
+func TestTrailingResultsPassOverPicturesAndReminders(t *testing.T) {
 	msgs := []llm.Message{
 		{Role: llm.RoleUser, Content: "go"},
 		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "a"}, {ID: "b"}}},
 		{Role: llm.RoleTool, ToolCallID: "a"},
 		{Role: llm.RoleTool, ToolCallID: "b"},
 		toolImageMessage("ReadImage", []llm.ImagePart{{Path: "/tmp/a.jpg"}}),
+		{Role: llm.RoleUser, Content: "<system-reminder>\nBackground process bg1 exited with status 0.\n</system-reminder>"},
 	}
 	got := trailingResults(msgs)
 	if len(got) != 2 || got[0] != 3 || got[1] != 2 {

@@ -73,12 +73,31 @@ func (r *Runner) drainInbox(state *runState) {
 		}
 	}
 
-	// Process events and notices are not conversation, so they ride on the
-	// last tool result as a reminder — the same mechanism loop detection uses.
+	// Process events and notices are not conversation, so they are marked as a
+	// reminder. It is a message of its own: the last tool result is in the
+	// session already, so what is added to that reaches the model once and is
+	// gone from the next turn's conversation.
 	if len(lines) > 0 {
-		reminder := "\n\n<system-reminder>\n" + strings.Join(lines, "\n") + "\n</system-reminder>"
-		appendReminder(state, reminder)
+		state.messages = append(state.messages, llm.Message{
+			Role:    llm.RoleUser,
+			Content: reminderOpen + "\n" + strings.Join(lines, "\n") + "\n" + reminderClose,
+		})
 	}
+}
+
+// What kvit-coder says to the model in a user message is wrapped in these, as
+// the system prompt tells the model.
+const (
+	reminderOpen  = "<system-reminder>"
+	reminderClose = "</system-reminder>"
+)
+
+// IsReminder reports whether a user message in a session's history is
+// kvit-coder's and not the person's: the whole of it is a reminder. A client
+// replaying the session leaves those out, as it was not sent them live.
+func IsReminder(content string) bool {
+	content = strings.TrimSpace(content)
+	return strings.HasPrefix(content, reminderOpen) && strings.HasSuffix(content, reminderClose)
 }
 
 // checkPause stops at the iteration boundary when an empty Enter asked for a
@@ -116,20 +135,6 @@ func (r *Runner) checkPause(ctx context.Context) bool {
 	default: // AskTimedOut cannot happen with a zero timeout; resume anyway.
 		return false
 	}
-}
-
-// appendReminder puts text on the last tool result. With no tool result to
-// carry it — the model answered without calling anything — it becomes a user
-// message instead, because the API has nowhere else to put it.
-func appendReminder(state *runState, reminder string) {
-	if n := len(state.messages); n > 0 && state.messages[n-1].Role == llm.RoleTool {
-		state.messages[n-1].Content += reminder
-		return
-	}
-	state.messages = append(state.messages, llm.Message{
-		Role:    llm.RoleUser,
-		Content: strings.TrimSpace(reminder),
-	})
 }
 
 func firstLine(s string) string {

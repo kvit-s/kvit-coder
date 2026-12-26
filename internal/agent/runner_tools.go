@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/kvit-s/kvit-coder/internal/llm"
+	"github.com/kvit-s/kvit-coder/internal/stats"
 	"github.com/kvit-s/kvit-coder/internal/tools"
 	"github.com/kvit-s/kvit-coder/internal/ui"
 )
@@ -88,6 +89,8 @@ func (r *Runner) executeTools(
 		}
 
 		if toolResult.toolsCancelled {
+			// A command that was cut short may have changed files all the same.
+			r.noteWork(r.registry.Get(r.registry.InternalName(tc.Function.Name)), tc.Function.Arguments)
 			result.toolsCancelled = true
 			result.lastExecutedIdx = idx
 			return result
@@ -655,6 +658,14 @@ func (r *Runner) setSubagentBudget(state *runState) {
 	setter.SetParentRemaining(remaining)
 }
 
+// addChildStats adds what a child used to the turn's totals.
+func addChildStats(total, child *stats.AgentStats) {
+	total.TotalPromptTokens += child.TotalPromptTokens
+	total.TotalCompletionTokens += child.TotalCompletionTokens
+	total.TotalCost += child.TotalCost
+	total.Steps += child.Steps
+}
+
 // foldSubagentStats folds a child's ledger into the parent totals on return.
 // It handles both a direct Subagent result and Subagents nested in a Batch.
 func (r *Runner) foldSubagentStats(state *runState, toolResult any) {
@@ -670,10 +681,7 @@ func (r *Runner) foldSubagentStats(state *runState, toolResult any) {
 		if child == nil {
 			return
 		}
-		state.agentStats.TotalPromptTokens += child.TotalPromptTokens
-		state.agentStats.TotalCompletionTokens += child.TotalCompletionTokens
-		state.agentStats.TotalCost += child.TotalCost
-		state.agentStats.Steps += child.Steps
+		addChildStats(state.agentStats, child)
 	}
 	foldOne(toolResult)
 	// Delegation through a Batch: per-handle results, one child's failure

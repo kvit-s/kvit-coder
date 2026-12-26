@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -26,7 +27,9 @@ import (
 // the agent makes are the test's own.
 
 // scriptedEndpoint is a chat-completions endpoint answering each request with
-// the next reply of its script, and keeping every request it was sent.
+// the next reply of its script, and keeping every request it was sent. A reply
+// with an "http_status" is sent with that status rather than 200, and one with a
+// "before", a func(), is sent once that has returned.
 type scriptedEndpoint struct {
 	t        *testing.T
 	server   *httptest.Server
@@ -64,7 +67,14 @@ func newScriptedEndpoint(t *testing.T) *scriptedEndpoint {
 				return
 			}
 		}
+		if before, ok := reply["before"].(func()); ok {
+			before()
+			delete(reply, "before")
+		}
 		w.Header().Set("Content-Type", "application/json")
+		if status, ok := reply["http_status"].(int); ok {
+			w.WriteHeader(status)
+		}
 		_ = json.NewEncoder(w).Encode(reply)
 	}))
 	t.Cleanup(e.server.Close)
@@ -121,6 +131,7 @@ func toolReply(id, name string, args map[string]any) map[string]any {
 // acpClient is the client end of one connection.
 type acpClient struct {
 	t      *testing.T
+	agent  *acpAgent
 	in     *io.PipeWriter
 	lines  chan map[string]any
 	nextID int
@@ -146,7 +157,7 @@ func startACP(t *testing.T, configPath string) *acpClient {
 	outR, outW := io.Pipe()
 	var log bytes.Buffer
 	agent := newACPAgent(acpOptions{ConfigPath: configPath, Log: &lockedWriter{w: &log}})
-	c := &acpClient{t: t, in: inW, lines: make(chan map[string]any, 1000), log: &log, done: make(chan error, 1), stopped: make(chan struct{})}
+	c := &acpClient{t: t, agent: agent, in: inW, lines: make(chan map[string]any, 1000), log: &log, done: make(chan error, 1), stopped: make(chan struct{})}
 	go func() {
 		err := agent.serve(context.Background(), inR, outW)
 		outW.Close()
@@ -521,7 +532,7 @@ func TestUsageUpdateCarriesThePlansLimits(t *testing.T) {
 		{Name: "five_hour", Used: &used, ResetsAt: resets, Status: "allowed", At: time.Date(2026, 10, 13, 5, 12, 7, 318e6, time.UTC)},
 		{Name: "seven_day", Used: &used, ResetsAt: resets, Status: "allowed"},
 	}
-	encoded, err := json.Marshal(usageUpdate(1000000, 104700, 0, plan))
+	encoded, err := json.Marshal(usageUpdate(1000000, 104700, 0, plan, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -531,7 +542,7 @@ func TestUsageUpdateCarriesThePlansLimits(t *testing.T) {
 	if !strings.Contains(string(encoded), want) {
 		t.Errorf("usage_update %s, want it to contain %s", encoded, want)
 	}
-	if _, ok := usageUpdate(1000000, 104700, 0, nil)["_meta"]; ok {
+	if _, ok := usageUpdate(1000000, 104700, 0, nil, nil)["_meta"]; ok {
 		t.Error("a usage_update without a plan has _meta")
 	}
 }
@@ -945,6 +956,295 @@ func TestACPBackgroundProcessesAreAnnouncedAndWakeTheModel(t *testing.T) {
 	sent, _ := json.Marshal(f.endpoint.lastRequest()["messages"])
 	if !strings.Contains(string(sent), "built") {
 		t.Errorf("the pass was not told what the process printed: %s", sent)
+	}
+}
+
+// after has a reply sent once fn has returned.
+func after(fn func(), reply map[string]any) map[string]any {
+	reply["before"] = fn
+	return reply
+}
+
+// waitingCommand is a command that ends, printing its name, once end is
+// called, which returns when the session has its exit status.
+func waitingCommand(t *testing.T, f *acpFixture, sessionID, task string) (command string, end func()) {
+	t.Helper()
+	command = fmt.Sprintf("while [ ! -e end-%s ]; do sleep 0.05; done; echo printed-by-%s", task, task)
+	return command, func() {
+		if err := os.WriteFile(filepath.Join(f.workspace, "end-"+task), nil, 0o644); err != nil {
+			t.Error(err)
+		}
+		exit := filepath.Join(f.home, ".kvit-coder", "sessions", sessionID, "proc", task+".exit")
+		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if data, err := os.ReadFile(exit); err == nil && len(data) > 0 {
+				return
+			}
+		}
+		t.Errorf("%s did not end", task)
+	}
+}
+
+// story is the updates so far that tell a background process's end from the
+// model's text and the turn's usage, in order.
+func (c *acpClient) story() []string {
+	var out []string
+	for _, u := range c.updates {
+		switch u["sessionUpdate"] {
+		case "agent_message_chunk":
+			out = append(out, fmt.Sprint(u["content"].(map[string]any)["text"]))
+		case "async_task_state_update":
+			out = append(out, fmt.Sprintf("%v %v", u["asyncTaskId"], u["state"]))
+		case "usage_update":
+			out = append(out, "usage")
+		}
+	}
+	return out
+}
+
+// startProcsTurn opens a session with background processes on. extra is more
+// configuration, for its end.
+func startProcsTurn(t *testing.T, extra ...string) (*acpFixture, *acpClient, string) {
+	t.Helper()
+	watchInterval = 50 * time.Millisecond
+	t.Cleanup(func() { watchInterval = time.Second })
+	f := newACPFixture(t, "  procs:\n    enabled: true\n"+strings.Join(extra, ""))
+	c := startACP(t, f.config)
+	// Before watchInterval is put back, which the watch reads.
+	t.Cleanup(c.stop)
+	c.call("initialize", map[string]any{"protocolVersion": 1})
+	return f, c, c.call("session/new", map[string]any{"cwd": f.workspace, "mcpServers": []any{}})["sessionId"].(string)
+}
+
+func ended(task string) func(map[string]any) bool {
+	return func(u map[string]any) bool {
+		return u["sessionUpdate"] == "async_task_state_update" && u["asyncTaskId"] == task
+	}
+}
+
+// TestACPProcessEndingDuringTheLastRequestWakesTheModel: a process that ends
+// while the model writes its last reply has not been told of to the model. Its
+// end is not reported with the prompt, since a client that waits for its tasks
+// would take the turn as over; it wakes the model first. The same goes for one
+// that ends while the model writes the reply to another's end, and the ends
+// come after everything the passes they woke sent.
+func TestACPProcessEndingDuringTheLastRequestWakesTheModel(t *testing.T) {
+	for _, persistent := range []bool{false, true} {
+		t.Run(fmt.Sprintf("persistent=%v", persistent), func(t *testing.T) {
+			f, c, id := startProcsTurn(t)
+			first, endFirst := waitingCommand(t, f, id, "bg1")
+			second, endSecond := waitingCommand(t, f, id, "bg2")
+			f.endpoint.script(
+				toolReply("call_1", "Shell_start", map[string]any{"command": first, "persistent": persistent}),
+				toolReply("call_2", "Shell_start", map[string]any{"command": second, "persistent": true}),
+				after(endFirst, textReply("Both are running.")),
+				toolReply("call_look", "Read", map[string]any{"path": "none.txt"}),
+				after(endSecond, textReply("The first has ended.")),
+				textReply("The second has ended."),
+			)
+			c.call("session/prompt", textPrompt(id, "Start both."))
+			if got, want := fmt.Sprint(c.story()), "[Both are running. usage]"; got != want {
+				t.Errorf("with the prompt came %s, want %s", got, want)
+			}
+			c.waitForUpdate(ended("bg2"))
+			want := "[Both are running. usage The first has ended. usage bg1 completed The second has ended. usage bg2 completed]"
+			if got := fmt.Sprint(c.story()); got != want {
+				t.Errorf("the client was sent %s\nwant %s", got, want)
+			}
+			sent, _ := json.Marshal(f.endpoint.lastRequest()["messages"])
+			for _, printed := range []string{"printed-by-bg1", "printed-by-bg2"} {
+				if !strings.Contains(string(sent), printed) {
+					t.Errorf("the model was not told of %s: %s", printed, sent)
+				}
+			}
+		})
+	}
+}
+
+// TestACPProcessesStartedThroughAnotherToolAreAnnounced: Shell.start called in
+// a Batch, or as a member of a tool group, starts a process as it does called
+// by itself. Each is announced, with the call the client knows, once that
+// call's result has been sent, and its end wakes the model.
+func TestACPProcessesStartedThroughAnotherToolAreAnnounced(t *testing.T) {
+	start := func(command string) map[string]any {
+		return map[string]any{"tool": "Shell.start", "args": map[string]any{"command": command, "persistent": true}}
+	}
+	idle := "sleep 60"
+	for _, tc := range []struct {
+		name, tool string
+		args       func(command string) map[string]any
+		announced  []string
+	}{
+		{"batch", "Batch", func(command string) map[string]any {
+			return map[string]any{"calls": []any{
+				start(command),
+				map[string]any{"tool": "Search", "args": map[string]any{"pattern": "none"}},
+				start(""),
+				start(idle),
+			}}
+		}, []string{"bg1", "bg2"}},
+		{"group", "Background", start, []string{"bg1"}},
+		{"group in a batch", "Batch", func(command string) map[string]any {
+			return map[string]any{"calls": []any{map[string]any{"tool": "Background", "args": start(command)}}}
+		}, []string{"bg1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			extra := "  batch:\n    enabled: true\n"
+			if tc.name != "batch" {
+				extra += "tool_groups:\n  - name: Background\n    enabled: true\n    description: Commands that keep running.\n    tools: [Shell.start]\n"
+			}
+			f, c, id := startProcsTurn(t, extra)
+			command, end := waitingCommand(t, f, id, "bg1")
+			f.endpoint.script(
+				toolReply("call_1", tc.tool, tc.args(command)),
+				textReply("It is running."),
+				textReply("It has ended."),
+			)
+			c.call("session/prompt", textPrompt(id, "Start it."))
+			var order []string
+			for _, u := range c.updates {
+				switch u["sessionUpdate"] {
+				case "tool_call_update":
+					order = append(order, fmt.Sprintf("%v %v", u["toolCallId"], u["status"]))
+				case "async_task_spawned":
+					order = append(order, fmt.Sprintf("%v by %v", u["asyncTaskId"], u["toolCallId"]))
+				}
+			}
+			want := []string{"call_1 in_progress", "call_1 completed"}
+			for _, task := range tc.announced {
+				want = append(want, task+" by call_1")
+			}
+			if fmt.Sprint(order) != fmt.Sprint(want) {
+				t.Errorf("the client was sent %v, want %v", order, want)
+			}
+			if spawned := c.updatesOf("async_task_spawned"); len(spawned) > 0 && spawned[0]["name"] != command {
+				t.Errorf("a process with no name was announced as %v", spawned[0]["name"])
+			}
+			end()
+			c.waitForUpdate(ended("bg1"))
+			if got, want := fmt.Sprint(c.story()), "[It is running. usage It has ended. usage bg1 completed]"; got != want {
+				t.Errorf("the client was sent %s, want %s", got, want)
+			}
+			if len(tc.announced) > 1 {
+				c.call("_session/async_task/stop", map[string]any{"sessionId": id, "asyncTaskId": "bg2"})
+			}
+		})
+	}
+}
+
+// TestACPProcessEventStaysInTheConversation: what the model is told of a process
+// while it works is in the session, so the next turn sends the conversation as
+// this one did, which also keeps the endpoint's prompt cache. A client that
+// reopens the session is not shown it as the person's words.
+func TestACPProcessEventStaysInTheConversation(t *testing.T) {
+	f, c, id := startProcsTurn(t)
+	command, end := waitingCommand(t, f, id, "bg1")
+	f.endpoint.script(
+		toolReply("call_1", "Shell_start", map[string]any{"command": command, "persistent": true}),
+		after(end, toolReply("call_look", "Read", map[string]any{"path": "none.txt"})),
+		textReply("It has ended."),
+		textReply("Yes."),
+	)
+	conversation := func() []string {
+		var out []string
+		// The first is the system prompt.
+		for _, m := range f.endpoint.lastRequest()["messages"].([]any)[1:] {
+			text, _ := json.Marshal(m)
+			out = append(out, string(text))
+		}
+		return out
+	}
+	c.call("session/prompt", textPrompt(id, "Start it."))
+	first := conversation()
+	told := first[len(first)-1]
+	if !strings.Contains(told, "Background process bg1") || !strings.Contains(told, "printed-by-bg1") {
+		t.Fatalf("the model was told %s", told)
+	}
+	c.call("session/prompt", textPrompt(id, "Did it work?"))
+	second := conversation()
+	if len(second) != len(first)+2 {
+		t.Fatalf("the next turn sent %d messages after one that sent %d", len(second), len(first))
+	}
+	for i := range first {
+		if second[i] != first[i] {
+			t.Errorf("message %d was sent as %s\nand in the next turn as %s", i, first[i], second[i])
+		}
+	}
+
+	again := startACP(t, f.config)
+	again.call("initialize", map[string]any{"protocolVersion": 1})
+	again.call("session/load", map[string]any{"sessionId": id, "cwd": f.workspace, "mcpServers": []any{}})
+	var shown []string
+	for _, u := range again.updatesOf("user_message_chunk") {
+		shown = append(shown, fmt.Sprint(u["content"].(map[string]any)["text"]))
+	}
+	if fmt.Sprint(shown) != "[Start it. Did it work?]" {
+		t.Errorf("the reopened session shows %q as the person's words", shown)
+	}
+}
+
+// TestACPProcessEndingInAStoppedTurnDoesNotWakeTheModel: when the person stops
+// a turn, or it fails, a process that ended meanwhile is reported ended with
+// it and the model is left alone.
+func TestACPProcessEndingInAStoppedTurnDoesNotWakeTheModel(t *testing.T) {
+	for _, how := range []string{"cancelled", "failed"} {
+		t.Run(how, func(t *testing.T) {
+			f, c, id := startProcsTurn(t)
+			command, end := waitingCommand(t, f, id, "bg1")
+			refused := func() map[string]any {
+				return map[string]any{"http_status": 400, "error": map[string]any{"message": "no"}}
+			}
+			f.endpoint.script(
+				toolReply("call_1", "Shell_start", map[string]any{"command": command, "persistent": true}),
+				after(func() {
+					end()
+					if how == "cancelled" {
+						c.agent.session(id).cancelPrompt()
+					}
+				}, refused()),
+			)
+			for range 20 {
+				f.endpoint.script(refused())
+			}
+			result, rpcErr := c.wait(c.start("session/prompt", textPrompt(id, "Start it.")))
+			if how == "cancelled" && result["stopReason"] != "cancelled" || how == "failed" && rpcErr == nil {
+				t.Fatalf("the turn ended with %v, %v", result, rpcErr)
+			}
+			if states := c.updatesOf("async_task_state_update"); len(states) != 1 || states[0]["state"] != "completed" {
+				t.Errorf("the process was reported as %v, want completed once", states)
+			}
+			before := f.endpoint.requestCount()
+			time.Sleep(6 * watchInterval)
+			if got := f.endpoint.requestCount(); got != before {
+				t.Errorf("%d requests were sent after the turn", got-before)
+			}
+		})
+	}
+}
+
+// TestACPProcessEndWakesTheModelOnceWhenItCannotBeRecorded: that the model was
+// told of an end is recorded in the session, and when that cannot be written the
+// model is still woken once, not at every look.
+func TestACPProcessEndWakesTheModelOnceWhenItCannotBeRecorded(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("a read-only file can be written here")
+	}
+	f, c, id := startProcsTurn(t)
+	command, end := waitingCommand(t, f, id, "bg1")
+	f.endpoint.script(
+		toolReply("call_1", "Shell_start", map[string]any{"command": command, "persistent": true}),
+		textReply("It is running."),
+		textReply("It has ended."),
+	)
+	c.call("session/prompt", textPrompt(id, "Start it."))
+	record := filepath.Join(f.home, ".kvit-coder", "sessions", id, "proc", "bg1.json")
+	if err := os.Chmod(record, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	end()
+	c.waitForUpdate(ended("bg1"))
+	time.Sleep(6 * watchInterval)
+	if got := f.endpoint.requestCount(); got != 3 {
+		t.Errorf("%d requests were made, want 3", got)
 	}
 }
 

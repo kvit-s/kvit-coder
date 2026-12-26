@@ -15,18 +15,24 @@ package tools
 // child exit, on every path. Each child gets its own filtered registry and
 // fresh ToolContext (per-child isolation is a spawn-path invariant); stats
 // fold into the parent totals on collect; one child's failure never cancels
-// its siblings. Handles live in memory only — one process per turn means
-// they die with the turn, so a parent that fans out must wait for or
-// collect every handle before the turn ends. No worktrees, no Batch
-// changes, no nesting (children never see the Subagent.* tools).
+// its siblings. Handles live in memory only and children die with the turn
+// (StopChildren), so a parent that fans out must wait for or collect every
+// handle before the turn ends. No worktrees, no Batch changes, no nesting
+// (children never see the Subagent.* tools).
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/kvit-s/kvit-coder/internal/llm"
+	"github.com/kvit-s/kvit-coder/internal/stats"
 )
 
 // Child handle states. A handle is terminal once its done channel closes.
@@ -61,15 +67,28 @@ type subagentChild struct {
 	started     time.Time
 	cancel      context.CancelFunc
 	done        chan struct{}
+	// stop is closed to end the child gently (SubagentRunParams.Stop).
+	stop chan struct{}
+	// uncount says the child sends no more requests (llm.CostMeter.Hold).
+	uncount func()
 
 	// report is told what the child does, nil for no one.
 	report SubagentReport
 
-	mu            sync.Mutex
-	status        string
-	result        *SubagentRunResult
-	runErr        error
-	collected     bool
+	mu        sync.Mutex
+	status    string
+	result    *SubagentRunResult
+	runErr    error
+	collected bool
+	// handedOver is set once the parent's turn was told of the child's changes
+	// (handOver).
+	handedOver bool
+	// counted is set once what the child used is in the turn's totals without
+	// it having been collected (UncollectedStats).
+	counted bool
+	// unreadTold is set once the model was told that the child had finished
+	// and its result was not read (BeforeEnd).
+	unreadTold    bool
 	collectResult *SubagentCallResult
 	collectErr    error
 	released      bool
@@ -146,6 +165,7 @@ func (t *SubagentTool) lookupHandle(caller, handle string) (*subagentChild, erro
 	t.poolMu.Lock()
 	defer t.poolMu.Unlock()
 	if h, ok := t.handles[strings.TrimSpace(handle)]; ok {
+		t.endReminders = 0
 		return h, nil
 	}
 	return nil, SemanticErrorf("%s: unknown subagent handle %q. Subagent.start returns the handle; handles live only for this turn.",
@@ -169,8 +189,8 @@ func (t *SubagentTool) spawnBackground(ctx context.Context, parentReg *Registry,
 	}
 	// Detached from the iteration scope, which ends when this Call
 	// returns: the child outlives it. Cancellation is explicit per handle
-	// (Subagent.kill), never ctx propagation into siblings. The turn
-	// ending reaps whatever is still running, since handles are in-memory.
+	// (Subagent.kill), never ctx propagation into siblings. The turn's end
+	// stops whatever is still running (StopChildren).
 	childCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), secondsToDuration(prep.timeoutS))
 	h := &subagentChild{
 		description: parsed.Description,
@@ -179,8 +199,12 @@ func (t *SubagentTool) spawnBackground(ctx context.Context, parentReg *Registry,
 		started:     time.Now(),
 		cancel:      cancel,
 		done:        make(chan struct{}),
+		stop:        make(chan struct{}),
 		status:      subagentRunning,
 		report:      t.reportOf(ctx, parsed.Description),
+		// A total taken while the child may still be sending requests would
+		// leave their cost out.
+		uncount: llm.CostMeterFrom(ctx).Hold(),
 	}
 	h.handle = t.nextHandle()
 	t.poolMu.Lock()
@@ -188,6 +212,7 @@ func (t *SubagentTool) spawnBackground(ctx context.Context, parentReg *Registry,
 		t.handles = make(map[string]*subagentChild)
 	}
 	t.handles[h.handle] = h
+	t.endReminders = 0
 	t.poolMu.Unlock()
 
 	go t.runBackground(runner, h, childCtx)
@@ -205,6 +230,8 @@ func (t *SubagentTool) spawnBackground(ctx context.Context, parentReg *Registry,
 // cancels only its own context; siblings keep their own.
 func (t *SubagentTool) runBackground(runner SubRunner, h *subagentChild, ctx context.Context) {
 	defer close(h.done)
+	defer h.cancel()
+	defer h.uncount()
 	defer t.releasePermit(h)
 
 	prep := h.prep
@@ -216,6 +243,7 @@ func (t *SubagentTool) runBackground(runner SubRunner, h *subagentChild, ctx con
 		Registry:    prep.childReg,
 		ToolCtx:     prep.childCtx,
 		Report:      h.report,
+		Stop:        h.stop,
 	})
 	if err != nil {
 		// A total failure to run: per-handle, never touching siblings.
@@ -227,14 +255,20 @@ func (t *SubagentTool) runBackground(runner SubRunner, h *subagentChild, ctx con
 		status := h.status
 		h.mu.Unlock()
 		if h.report != nil {
-			h.report.Ended(subagentEndOf(status), SubagentRunResult{Text: err.Error()})
+			ended := SubagentRunResult{Text: err.Error()}
+			if status == subagentKilled {
+				ended.Changed = t.changedBy(prep.childCtx)
+			}
+			h.report.Ended(subagentEndOf(status), ended)
 		}
 		return
 	}
+	// Subagent.kill and the turn's end say so before they end the child.
+	stopped := func() bool { return ctx.Err() != nil || h.terminal() }
 	if prep.wantSchema {
-		res = t.enforceSchema(ctx, runner, sess, prep.capture, res)
+		res = t.enforceSchema(ctx, runner, sess, prep.capture, res, stopped)
 	} else {
-		res = t.nudgeEmptySummary(ctx, runner, sess, res)
+		res = t.nudgeEmptySummary(ctx, runner, sess, res, stopped)
 	}
 
 	h.mu.Lock()
@@ -242,6 +276,9 @@ func (t *SubagentTool) runBackground(runner SubRunner, h *subagentChild, ctx con
 		// Kill wins over whatever the run just produced: keep the killed
 		// status and whatever partial text came back.
 		res.Killed = true
+	}
+	if res.unfinished() {
+		res.Changed = t.changedBy(prep.childCtx)
 	}
 	h.result = &res
 	if h.status != subagentKilled {
@@ -277,13 +314,31 @@ func (h *subagentChild) terminal() bool {
 func (t *SubagentTool) childSnapshot(h *subagentChild) map[string]any {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return map[string]any{
+	out := map[string]any{
 		"handle":        h.handle,
 		"status":        h.status,
 		"done":          h.status != subagentRunning,
 		"description":   h.description,
 		"subagent_type": h.parsed.SubagentType,
 		"elapsed_s":     int(time.Since(h.started).Seconds()),
+	}
+	if h.status == subagentKilled {
+		if changed := t.changedBy(h.prep.childCtx); changed != "" {
+			out["changed"] = "before it was stopped, " + changed + "; that work may be half done"
+		}
+	}
+	return out
+}
+
+// handOver tells the parent's turn, once, what a child that has ended changed
+// (finishCollect).
+func (t *SubagentTool) handOver(h *subagentChild) {
+	h.mu.Lock()
+	handed := h.handedOver
+	h.handedOver = true
+	h.mu.Unlock()
+	if !handed {
+		t.finishCollect(h.prep.childCtx)
 	}
 }
 
@@ -338,21 +393,26 @@ func (t *SubagentTool) collectOutput(ctx context.Context, handle string, wait bo
 		if collectErr != nil {
 			return nil, collectErr
 		}
-		return res, nil
+		// What the child used went into the turn's totals the first time.
+		again := *res
+		again.stats = nil
+		return &again, nil
 	}
 	status, runErr, result := h.status, h.runErr, h.result
 	if result == nil {
 		// Killed before the run produced anything: an empty partial
 		// result, still labeled, never an error — the kill was asked
 		// for. (A natural failure keeps its error below.)
-		empty := &SubagentRunResult{Killed: status == subagentKilled}
-		result = empty
+		result = &SubagentRunResult{Killed: status == subagentKilled}
+		if result.Killed {
+			result.Changed = t.changedBy(h.prep.childCtx)
+		}
 	}
 	h.mu.Unlock()
 
 	// First collect: coarse change reporting, mirroring a blocking run.
 	// The child is terminal, so reading its context is safe.
-	t.finishCollect(h.prep.childCtx)
+	t.handOver(h)
 	t.releasePermit(h) // backstop; the exit path usually released already
 
 	h.mu.Lock()
@@ -388,10 +448,150 @@ func (t *SubagentTool) killChild(ctx context.Context, handle string) (map[string
 	cancel()
 	select {
 	case <-h.done:
+		// Its result may never be collected.
+		t.handOver(h)
 	case <-ctx.Done():
 	}
 	t.releasePermit(h) // backstop; the exit path usually released already
 	return t.childSnapshot(h), nil
+}
+
+// childEndWait is how long StopChildren waits for a cancelled child to end. A
+// tool that does not heed its context can hold one up, and must not hold up the
+// turn's end with it.
+const childEndWait = 5 * time.Second
+
+// StopChildren ends the background children still running when the turn is over,
+// since nothing can collect them any more, and returns what each was for and what
+// it had changed, in the order they were started. They run no further call and make no further
+// request. One that is waiting on a request has up to grace for the answer,
+// because a request given up on leaves its cost unknown; then it is cancelled.
+func (t *SubagentTool) StopChildren(grace time.Duration) []string {
+	children := slices.DeleteFunc(t.children(), func(h *subagentChild) bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.status != subagentRunning {
+			return true
+		}
+		h.status = subagentKilled
+		return false
+	})
+	if len(children) == 0 {
+		return nil
+	}
+	for _, h := range children {
+		close(h.stop)
+	}
+	waitForAll(children, grace)
+	for _, h := range children {
+		h.cancel()
+	}
+	waitForAll(children, childEndWait)
+	stopped := make([]string, len(children))
+	for i, h := range children {
+		stopped[i] = h.description
+		if changed := t.changedBy(h.prep.childCtx); changed != "" {
+			stopped[i] += " (" + changed + ")"
+		}
+	}
+	return stopped
+}
+
+// children is every child the turn has started in the background, in the order
+// they were started.
+func (t *SubagentTool) children() []*subagentChild {
+	if t == nil {
+		return nil
+	}
+	t.poolMu.Lock()
+	defer t.poolMu.Unlock()
+	return slices.SortedFunc(maps.Values(t.handles), func(a, b *subagentChild) int {
+		return cmp.Or(a.started.Compare(b.started), strings.Compare(a.handle, b.handle))
+	})
+}
+
+// UncollectedStats is what the children that have ended used and nobody
+// collected, each counted once. A child's use otherwise reaches the turn's
+// totals with its result.
+func (t *SubagentTool) UncollectedStats() *stats.AgentStats {
+	total := &stats.AgentStats{}
+	for _, h := range t.children() {
+		h.mu.Lock()
+		if h.result != nil && !h.collected && !h.counted {
+			h.counted = true
+			total.TotalPromptTokens += h.result.PromptTokens
+			total.TotalCompletionTokens += h.result.CompletionTokens
+			total.TotalCost += h.result.Cost
+			total.Steps += h.result.Iterations
+		}
+		h.mu.Unlock()
+	}
+	return total
+}
+
+// endReminderLimit is how many times in a row a model may be held back from
+// ending its turn while children run and it does nothing about them. After that
+// the turn ends, and they are stopped.
+const endReminderLimit = 2
+
+// BeforeEnd is what to tell a model that is about to end its turn with children
+// it has not heard from, "" when the turn may end: there are none, or it was
+// told and did nothing about them. That a child has finished and was not read
+// is said once.
+func (t *SubagentTool) BeforeEnd() string {
+	var lines []string
+	running, unread := false, false
+	children := t.children()
+	for _, h := range children {
+		h.mu.Lock()
+		state := ""
+		switch {
+		case h.status == subagentRunning:
+			running, state = true, "still running"
+		case h.status == subagentKilled || h.collected:
+		default:
+			state = "finished, its result not read"
+			if h.status == subagentFailed {
+				state = "failed, its error not read"
+			}
+			unread = unread || !h.unreadTold
+			h.unreadTold = true
+		}
+		h.mu.Unlock()
+		if state != "" {
+			lines = append(lines, fmt.Sprintf("- %s (%s): %s", h.handle, h.description, state))
+		}
+	}
+	if !running && !unread {
+		return ""
+	}
+	if running {
+		t.poolMu.Lock()
+		told := t.endReminders
+		t.endReminders++
+		t.poolMu.Unlock()
+		if told >= endReminderLimit {
+			return ""
+		}
+	}
+	return "Your turn would end now, with subagents you have not heard from:\n" +
+		strings.Join(lines, "\n") + "\n" +
+		"Ending it stops those still running, and what they and the others found is lost. " +
+		"Read each result with Subagent.output, with wait set for one still running, " +
+		"and stop one you do not need with Subagent.kill."
+}
+
+// waitForAll waits until every child has ended or limit has passed.
+func waitForAll(children []*subagentChild, limit time.Duration) {
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	for _, h := range children {
+		select {
+		case <-h.done:
+		case <-timer.C:
+			return
+		}
+	}
 }
 
 // maxChildBudget snapshots the parent's remaining iterations at spawn
@@ -500,8 +700,8 @@ func (t *SubagentStatusTool) PromptOrder() int           { return 62 }
 func (t *SubagentStatusTool) PromptTemplateName() string { return "" }
 
 // ParallelSafe keeps collects in Batch's sequential phase: no carve-out.
-func (t *SubagentStatusTool) ParallelSafe() bool { return false }
-func (t *SubagentStatusTool) PromptSection() string      { return "" }
+func (t *SubagentStatusTool) ParallelSafe() bool    { return false }
+func (t *SubagentStatusTool) PromptSection() string { return "" }
 
 func (t *SubagentStatusTool) JSONSchema() map[string]any {
 	return map[string]any{

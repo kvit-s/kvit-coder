@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -29,8 +30,11 @@ import (
 //	                      result and, for a call that changed a file, a diff
 //	the plan changing     plan, every step with its status
 //	a title for the session  session_info_update
-//	the turn's end        usage_update: the context in use, its size, and
-//	                      the session's cost so far
+//	the turn's end        usage_update: the context in use, its size, the
+//	                      session's cost so far, and what this turn cost
+//	a question for the    usage_update with what the turn has cost so far,
+//	person                just before the question, and again if that changes
+//	                      while it waits
 //
 // session/load replays a session's history through the same function, so
 // the client draws a reopened session the way it drew it live.
@@ -46,12 +50,35 @@ type turnReporter struct {
 	toolCtx   *tools.ToolContext
 	// procs is the session's background process registry.
 	procs *procs.Registry
+	// woken is set for a pass a background process woke. Its prompt has been
+	// answered, so a client may take the end of the last process as the end of
+	// the turn, and close this program: ends are reported after the pass.
+	woken bool
+	// costs has what the turn's requests have cost, those of its subagents
+	// included. contextUsed and contextSize are the context in use so far and
+	// the model's window.
+	costs       *llm.CostMeter
+	contextUsed func() int
+	contextSize int
+	// asksQuestion reports whether a call puts a question to the person.
+	asksQuestion func(llm.ToolCall) bool
+	// costMu keeps the turn's costs in order as they are sent: a subagent's
+	// request can end while the turn waits on a question. open counts the
+	// questions waiting, sent is the last cost sent, and questionCalls ends
+	// the question of a call when the call does.
+	costMu        sync.Mutex
+	open          int
+	sent          string
+	questionCalls map[string]func()
 	// title returns the session's title, which the turn sets before the
 	// loop's first call.
 	title func() string
 
 	calls   map[string]*reportedCall
 	current string // the tool call running now
+	// started is the background processes started by calls whose results have
+	// not come yet, by the call's id.
+	started map[string][]string
 	// parent is the id of the call that started the subagent this reports,
 	// "" for the turn's own loop.
 	parent string
@@ -165,7 +192,11 @@ func (c *subagentReporter) Ended(state string, result tools.SubagentRunResult) {
 	if tokens := result.PromptTokens + result.CompletionTokens; tokens > 0 {
 		c.tokens.Store(int64(tokens))
 	}
-	c.standing(state, result.Text)
+	report := result.Text
+	if result.Changed != "" {
+		report = strings.TrimSpace("Before it was stopped, " + result.Changed + ".\n\n" + report)
+	}
+	c.standing(state, report)
 }
 
 func textContent(text string) map[string]any {
@@ -180,7 +211,9 @@ func (r *turnReporter) observe(batch []llm.Message) {
 	for _, m := range batch {
 		r.message(m, false)
 	}
-	r.reportTasks()
+	if !r.woken {
+		r.reportTasks(nil)
+	}
 }
 
 // replay sends a session's history, for session/load.
@@ -194,10 +227,10 @@ func (r *turnReporter) message(m llm.Message, replay bool) {
 	switch m.Role {
 	case llm.RoleUser:
 		// A live turn's prompt came from the client; a follower message
-		// carrying a tool's pictures is not the person's, and neither is the
-		// reminder to ask what to do next that _meta.kvit.askNext adds.
+		// carrying a tool's pictures is not the person's, and neither is a
+		// reminder.
 		if replay && strings.TrimSpace(m.Content) != "" && !strings.HasPrefix(m.Content, "[Attachment from ") &&
-			!agent.IsAskNextReminder(m.Content) {
+			!agent.IsReminder(m.Content) {
 			r.update(map[string]any{"sessionUpdate": "user_message_chunk", "content": textContent(m.Content)})
 		}
 	case llm.RoleAssistant:
@@ -326,6 +359,14 @@ func (r *turnReporter) toolStart(_ string, tc llm.ToolCall) {
 	if call.kind == "edit" && call.path != "" {
 		call.before, call.snapshot = readForDiff(call.path)
 	}
+	// The client's own question tool runs in the client, so nothing passes
+	// through here when its question is put (askForm, requestPermission).
+	if r.asksQuestion != nil && r.asksQuestion(tc) {
+		if r.questionCalls == nil {
+			r.questionCalls = map[string]func(){}
+		}
+		r.questionCalls[tc.ID] = r.questionOpens()
+	}
 	r.update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": tc.ID, "status": "in_progress"})
 }
 
@@ -378,58 +419,70 @@ func (r *turnReporter) finish(m llm.Message, replay bool) {
 	if r.current == m.ToolCallID {
 		r.current = ""
 	}
+	if closes := r.questionCalls[m.ToolCallID]; closes != nil {
+		closes()
+		delete(r.questionCalls, m.ToolCallID)
+	}
 	r.update(map[string]any{
 		"sessionUpdate": "tool_call_update",
 		"toolCallId":    m.ToolCallID,
 		"status":        status,
 		"content":       content,
 	})
-	if call := r.calls[m.ToolCallID]; call != nil && !replay && status == "completed" &&
-		strings.ReplaceAll(call.name, "_", ".") == "Shell.start" {
-		r.announceTask(m.ToolCallID, m.Content)
+	for _, id := range r.started[m.ToolCallID] {
+		r.announceTask(m.ToolCallID, id)
 	}
+	delete(r.started, m.ToolCallID)
+}
+
+// processStarted is told of each process Shell.start starts, while the call
+// that started it runs. The client is told once that call's result has been
+// sent (finish). The call may be a Batch, or a tool group with Shell.start in
+// it. A command Observe.add repeats is not among them: it ends only when it is
+// killed, and a client that waits for its tasks would never end the turn.
+func (r *turnReporter) processStarted(id string) {
+	if r.started == nil {
+		r.started = map[string][]string{}
+	}
+	r.started[r.current] = append(r.started[r.current], id)
 }
 
 // announceTask tells the client about a process Shell.start started, with
 // the JetBrains extension the Claude and Codex adapters speak: its id in the
 // registry, its name, that it can be stopped, the call that started it, and
 // the file its output goes to.
-func (r *turnReporter) announceTask(toolCallID, result string) {
-	var started struct {
-		ID         string `json:"id"`
-		Command    string `json:"command"`
-		Persistent bool   `json:"persistent"`
-	}
-	if json.Unmarshal([]byte(result), &started) != nil || started.ID == "" {
+func (r *turnReporter) announceTask(toolCallID, id string) {
+	info, err := r.procs.Status(id)
+	if err != nil {
 		return
 	}
-	name := started.Command
-	if r.procs != nil {
-		if info, err := r.procs.Status(started.ID); err == nil && info.Name != "" {
-			name = info.Name
-		}
+	name := info.Name
+	if name == "" {
+		name = info.Command
 	}
-	u := map[string]any{
+	r.s.mu.Lock()
+	r.s.tasks[id] = info.Persistent
+	r.s.mu.Unlock()
+	r.update(map[string]any{
 		"sessionUpdate": "async_task_spawned",
-		"asyncTaskId":   started.ID,
+		"asyncTaskId":   id,
 		"name":          name,
 		"type":          "shell",
 		"canStop":       true,
 		"toolCallId":    toolCallID,
-	}
-	if r.procs != nil {
-		u["outputFile"] = r.procs.LogPath(started.ID)
-	}
-	r.s.mu.Lock()
-	r.s.tasks[started.ID] = started.Persistent
-	r.s.mu.Unlock()
-	r.update(u)
+		"outputFile":    r.procs.LogPath(id),
+	})
 }
 
 // reportTasks tells the client which announced processes have ended, and
 // how: completed for an exit status of zero, failed for any other or for a
 // process that vanished, stopped for one kvit-coder killed.
-func (r *turnReporter) reportTasks() {
+//
+// A process that ended by itself is left out until the model has been told,
+// except for those in also. A client that waits for its tasks would otherwise
+// take the turn as over, and nothing watches a process once its end is
+// reported, so the model would never hear of it.
+func (r *turnReporter) reportTasks(also map[string]bool) {
 	if r.procs == nil {
 		return
 	}
@@ -441,7 +494,7 @@ func (r *turnReporter) reportTasks() {
 	r.s.mu.Unlock()
 	for _, id := range ids {
 		info, err := r.procs.Status(id)
-		if err == nil && info.Running() {
+		if err == nil && (info.Running() || info.State != procs.StateKilled && !info.ExitReported && !also[id]) {
 			continue
 		}
 		state := "failed"
@@ -479,27 +532,90 @@ func (r *turnReporter) sendTitle(title string) {
 	}
 }
 
-func (r *turnReporter) sendUsage(size, used int, cost float64, plan []llm.PlanWindow) {
-	r.update(usageUpdate(size, used, cost, plan))
+func (r *turnReporter) sendUsage(used int, cost float64, plan []llm.PlanWindow) {
+	r.costMu.Lock()
+	defer r.costMu.Unlock()
+	r.update(usageUpdate(r.contextSize, used, cost, plan, r.costs.Final()))
+}
+
+// questionOpens tells the client what the turn has cost so far, just before a
+// question is put to the person, and keeps it told until the question closes.
+// A client may end the turn there, as Kvit Works does, and the last cost it was
+// sent is then the turn's: a subagent running meanwhile can still add to it.
+func (r *turnReporter) questionOpens() (closes func()) {
+	r.costMu.Lock()
+	r.open++
+	r.costMu.Unlock()
+	r.costChanged()
+	return sync.OnceFunc(func() {
+		r.costMu.Lock()
+		r.open--
+		r.costMu.Unlock()
+	})
+}
+
+// costChanged is told of each request that begins or ends (CostMeter.Watch).
+func (r *turnReporter) costChanged() {
+	r.costMu.Lock()
+	defer r.costMu.Unlock()
+	if r.open > 0 {
+		r.sendTurnCost(r.costs.Snapshot())
+	}
+}
+
+// sendTurnCost sends what the turn cost, when the endpoint says what a request
+// costs and it is not what was sent last. The session's cost is left out,
+// since this turn's part of it is added only when the turn ends. The caller
+// holds costMu.
+func (r *turnReporter) sendTurnCost(turn *llm.TurnCost) {
+	if turn == nil {
+		return
+	}
+	data, err := json.Marshal(turn)
+	if err != nil || string(data) == r.sent {
+		return
+	}
+	r.sent = string(data)
+	r.update(usageUpdate(r.contextSize, r.contextUsed(), 0, nil, turn))
+}
+
+// sendFailedTurnCost is what a turn that failed cost up to there, which was
+// paid for all the same.
+func (r *turnReporter) sendFailedTurnCost() {
+	r.costMu.Lock()
+	defer r.costMu.Unlock()
+	r.sendTurnCost(r.costs.Final())
 }
 
 // usageUpdate is the usage_update for the context in use, its size, the
-// session's cost and the subscription plan's limits. ACP has no field for a
-// plan's limits, so they go in the update's _meta, which a client that does not
-// know them ignores:
+// session's cost, the subscription plan's limits and what the turn cost. ACP
+// has no field for the last two, so they go in the update's _meta, which a
+// client that does not know them ignores:
 //
 //	"_meta":{"kvit":{"planUsage":[{"window":"five_hour","utilization":0.42,
 //	         "resetsAt":"2026-10-13T08:08:22Z","status":"allowed",
-//	         "at":"2026-10-13T05:12:07.318Z"},…]}}
+//	         "at":"2026-10-13T05:12:07.318Z"},…],
+//	         "turnCost":{"apiUsd":1.25,"chargedUsd":0,"billingSource":"go",
+//	         "allowance":0.12}}}
 //
-// at is when the limits were read, left out when that is not known.
-func usageUpdate(size, used int, cost float64, plan []llm.PlanWindow) map[string]any {
+// at is when the limits were read, left out when that is not known. turnCost
+// (llm.TurnCost) is about this turn alone and replaces any the turn sent
+// before; what it leaves out is not known, so an empty one takes an earlier
+// one back. An endpoint that does not say what a request costs has none.
+func usageUpdate(size, used int, cost float64, plan []llm.PlanWindow, turn *llm.TurnCost) map[string]any {
 	u := map[string]any{"sessionUpdate": "usage_update", "used": used, "size": size}
 	if cost > 0 {
 		u["cost"] = map[string]any{"amount": cost, "currency": "USD"}
 	}
+	kvit := map[string]any{}
 	if len(plan) > 0 {
-		u["_meta"] = map[string]any{"kvit": map[string]any{"planUsage": plan}}
+		kvit["planUsage"] = plan
+	}
+	if turn != nil {
+		kvit["turnCost"] = turn
+	}
+	if len(kvit) > 0 {
+		u["_meta"] = map[string]any{"kvit": kvit}
 	}
 	return u
 }

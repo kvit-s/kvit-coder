@@ -48,6 +48,12 @@ func RunExec(ctx context.Context, runner *agent.Runner, writer *ui.Writer, cfg *
 // session has recorded it, which is while the turn runs. It returns the loop's
 // result, or the error that stopped the loop.
 func RunTurn(ctx context.Context, runner *agent.Runner, writer *ui.Writer, cfg *config.Config, systemPrompt string, promptText string, quietMode bool, sess *session.Session, projectInstructions *ProjectInstructions, images []PromptImage, observe func([]llm.Message)) (*agent.RunResult, error) {
+	// What the turn costs is counted where it is shown, from its first request
+	// on. A caller that reports it itself has a meter of its own in ctx.
+	if llm.CostMeterFrom(ctx) == nil && (!quietMode || writer.IsJSONMode()) {
+		ctx = llm.ContextWithCostMeter(ctx, llm.NewCostMeter())
+	}
+
 	messages := []llm.Message{
 		{Role: llm.RoleSystem, Content: systemPrompt},
 	}
@@ -88,6 +94,9 @@ func RunTurn(ctx context.Context, runner *agent.Runner, writer *ui.Writer, cfg *
 		}
 		if compactable {
 			start = &agent.CompactionStart{TailIndex: 1 + loaded.TailIndex, TailStart: loaded.TailStart}
+		}
+		if stopped := tl.SubagentsStopped(); stopped != "" {
+			runner.TellOfStoppedSubagents(stopped)
 		}
 		previous := tl.Messages
 		// A mid-session model switch must not replay one model's opaque
@@ -216,6 +225,18 @@ func RunTurn(ctx context.Context, runner *agent.Runner, writer *ui.Writer, cfg *
 		Compaction: start,
 	})
 
+	// Subagents in the background die with the turn too: nothing could collect
+	// one afterwards, and it would go on spending until its time limit.
+	if stopped := runner.StopSubagents(ctx, result.Stats); len(stopped) > 0 {
+		text := session.NoticeSubagentsStopped + ": " + strings.Join(stopped, "; ")
+		writer.Warn(text)
+		if sess != nil {
+			_ = sess.Notice(text)
+		}
+	}
+
+	result.TurnCost = llm.CostMeterFrom(ctx).Final()
+
 	// Ephemeral background processes die with the turn, so an abandoned
 	// session leaves nothing behind; persistent ones survive for the next
 	// turn and are reported below. Cleanup runs even when the loop errored,
@@ -282,6 +303,7 @@ func RunTurn(ctx context.Context, runner *agent.Runner, writer *ui.Writer, cfg *
 			CacheReadTokens:  result.Stats.TotalCacheReadTokens,
 			TotalCost:        result.Stats.TotalCost,
 			CacheDiscount:    result.Stats.CacheDiscount,
+			TurnCost:         ui.JSONTurnCostOf(result.TurnCost),
 			ContextUsed:      result.Stats.MaxContextUsed,
 			ContextWindow:    cfg.LLM.Context,
 			DurationMs:       result.Stats.TotalAgentTime.Milliseconds(),
@@ -313,6 +335,9 @@ func RunTurn(ctx context.Context, runner *agent.Runner, writer *ui.Writer, cfg *
 			// number the per-step status lines were counting toward.
 			if used := result.Stats.MaxContextUsed; used > 0 {
 				fmt.Fprintf(os.Stderr, "Context: %s\n", ui.FormatContextUsed(used, cfg.LLM.Context))
+			}
+			if cost := ui.FormatTurnCost(result.TurnCost); cost != "" {
+				fmt.Fprintf(os.Stderr, "Cost: %s\n", cost)
 			}
 			if plan := ui.FormatPlanUsage(result.PlanUsage, time.Now()); plan != "" {
 				fmt.Fprintf(os.Stderr, "Plan: %s\n", plan)

@@ -52,7 +52,7 @@ describe the only model.
 | `context` | Max context size for display (0 = hide) |
 | `merge_thinking` | Merge the model's thinking into `content` (endpoints spell it `reasoning_content` or `reasoning`; both are read) |
 | `verbose` | Tool output verbosity (0 = off, N = show up to N lines) |
-| `generation_stats` | Ask the endpoint for per-request cost and native token counts (OpenRouter only; default false) |
+| `generation_stats` | Ask the endpoint for per-request cost and native token counts (OpenRouter only; default false). OpenCode gives a request's cost in the reply, with nothing to turn on; see [What a turn cost](cli.md#what-a-turn-cost) |
 
 **Endpoints that only serve `/responses`.** Some hosted models are offered only
 through OpenAI's Responses API and answer `/chat/completions` with an error.

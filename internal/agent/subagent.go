@@ -14,9 +14,12 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/kvit-s/kvit-coder/internal/config"
+	"github.com/kvit-s/kvit-coder/internal/inbox"
 	"github.com/kvit-s/kvit-coder/internal/llm"
+	"github.com/kvit-s/kvit-coder/internal/stats"
 	"github.com/kvit-s/kvit-coder/internal/tools"
 )
 
@@ -68,6 +71,9 @@ func (r *Runner) StartSubagent(ctx context.Context, p tools.SubagentRunParams) (
 		// session.
 	})
 
+	child.childOf = &p.Description
+	child.stop = p.Stop
+
 	if p.Report != nil {
 		// Handed what it does rather than recorded: the persist hook is how a
 		// loop tells anyone, and the child's transcript still goes nowhere.
@@ -116,6 +122,87 @@ func (r *Runner) ContinueSubagent(ctx context.Context, sess *tools.SubagentSessi
 	}
 	state.messages = res.FinalMessages
 	return mapSubagentResult(ctx, r.cfg.LLM.Model, res), nil
+}
+
+// subagentStopGrace is how long a background child still running at the turn's
+// end has to be answered the request it is waiting on.
+var subagentStopGrace = 20 * time.Second
+
+// remindOfSubagents tells a model whose reply ends the turn that subagents it
+// started have not been heard from, and reports true, so the loop goes on. The
+// reply stays as it was sent. Report and Finish, which end a turn too, are
+// refused with the same words.
+func (r *Runner) remindOfSubagents(state *runState) bool {
+	held := r.toolCtx.Subagents().BeforeEnd()
+	if held == "" {
+		return false
+	}
+	r.logger.Info("reply ended a turn with subagents not heard from")
+	r.writer.Warn("the turn would end with subagents not heard from; telling the model")
+	state.messages = append(state.messages, llm.Message{
+		Role:    llm.RoleUser,
+		Content: "<system-reminder>\n" + held + " Then give your answer.\n</system-reminder>",
+	})
+	return true
+}
+
+// TellOfStoppedSubagents has the model told, with the turn's first request, which
+// subagents the turn before this one stopped, and what they had changed. Their
+// results are not in the conversation, so the model would otherwise take them to
+// be done, or still running.
+func (r *Runner) TellOfStoppedSubagents(which string) {
+	if r.inbox == nil {
+		return
+	}
+	r.inbox.Push(inbox.Message{Kind: inbox.KindNotice, Text: "When your last turn ended, " +
+		"these subagents were still at work and were stopped: " + which + ". What they found is lost, and what they had changed may be half done: check it before you build on it."})
+}
+
+// StopSubagents ends the background subagents a turn left running, now that it
+// is over, and returns what each was for and what it had changed. What those the
+// model never collected used is added to total. Where the endpoint says what a
+// request costs, a subagent's last request is waited for, so that the turn's
+// cost stays known, unless ctx is done: someone who stops a turn is not kept
+// waiting for it.
+func (r *Runner) StopSubagents(ctx context.Context, total *stats.AgentStats) []string {
+	pool := r.toolCtx.Subagents()
+	grace := subagentStopGrace
+	if ctx.Err() != nil || llm.CostMeterFrom(ctx).Snapshot() == nil {
+		grace = 0
+	}
+	stopped := pool.StopChildren(grace)
+	addChildStats(total, pool.UncollectedStats())
+	return stopped
+}
+
+// stopping reports whether this loop is a subagent's that has been asked to end
+// (tools.SubagentRunParams.Stop).
+func (r *Runner) stopping() bool {
+	select {
+	case <-r.stop:
+		return true
+	default:
+		return false
+	}
+}
+
+// cancelWhenStopped has cancel called once the subagent is asked to end, at once
+// if it has been already. ctx is the one cancel ends.
+func (r *Runner) cancelWhenStopped(ctx context.Context, cancel context.CancelFunc) {
+	if r.stop == nil {
+		return
+	}
+	if r.stopping() {
+		cancel()
+		return
+	}
+	go func() {
+		select {
+		case <-r.stop:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 }
 
 // mapSubagentResult converts one loop run into the parent-facing result.

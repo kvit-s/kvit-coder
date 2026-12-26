@@ -250,7 +250,8 @@ for a process whose result no longer matters.
 Between iterations the agent asks the registry what has happened and tells the
 model about anything it asked to hear — an ending, a pattern match, new
 output, or a tick of the clock — so watching costs nothing until there is
-something to say. Ctrl-C stops everything the session started, unless
+something to say. What it says goes into the session as a message of its own, so
+later turns know of it too. Ctrl-C stops everything the session started, unless
 `tools.procs.kill_on_exit` is false.
 
 ## Questions

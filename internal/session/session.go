@@ -90,6 +90,11 @@ const (
 	NoticeUnfinished = "ended before the work was done"
 )
 
+// NoticeSubagentsStopped begins the notice of a turn that ended with subagents
+// still at work; what follows it says which, and what each had changed. The
+// next turn tells the model (Timeline.SubagentsStopped).
+const NoticeSubagentsStopped = "subagents still at work were stopped when the turn ended"
+
 // Event is one line of history.jsonl. One JSON object per line keeps the file
 // greppable and appendable without reading what is already there.
 type Event struct {

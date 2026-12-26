@@ -282,7 +282,7 @@ func (t *GlobTool) findPattern(ctx context.Context, root, displayPath, pattern s
 			return nil
 		}
 
-		display := t.displayPath(path)
+		display := displayPathFrom(t.workspaceRoot, path)
 		if d.IsDir() {
 			display += "/"
 		}
@@ -317,20 +317,6 @@ func (t *GlobTool) findPattern(ctx context.Context, root, displayPath, pattern s
 		result["message"] = fmt.Sprintf("Showing first %d of %d matches. Narrow the pattern.", max, total)
 	}
 	return result, nil
-}
-
-// displayPath renders an absolute match the way the model reuses it: relative
-// to the workspace with slashes, absolute only outside the workspace.
-func (t *GlobTool) displayPath(abs string) string {
-	workspaceAbs, err := filepath.Abs(t.workspaceRoot)
-	if err != nil {
-		return filepath.ToSlash(abs)
-	}
-	rel, err := filepath.Rel(workspaceAbs, abs)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return filepath.ToSlash(abs)
-	}
-	return filepath.ToSlash(rel)
 }
 
 // matchGlobSegments reports whether path segments match pattern segments.

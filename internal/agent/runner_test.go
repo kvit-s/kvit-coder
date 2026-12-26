@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -410,10 +411,11 @@ func TestSteeringReachesTheNextRequest(t *testing.T) {
 	}
 }
 
-// TestProcessEventRidesOnTheLastToolResult: an event that is not conversation
-// is appended to the last tool result rather than added as a message, so the
-// assistant/tool pairing the API requires stays intact.
-func TestProcessEventRidesOnTheLastToolResult(t *testing.T) {
+// TestProcessEventIsAMessageOfItsOwn: an event that is not conversation comes
+// after the results of the calls before it, so the assistant/tool pairing the
+// API requires stays intact, and is recorded: the result it follows already was,
+// and would be recorded without it.
+func TestProcessEventIsAMessageOfItsOwn(t *testing.T) {
 	box := inbox.New("")
 
 	client := newFakeClient(
@@ -427,6 +429,11 @@ func TestProcessEventRidesOnTheLastToolResult(t *testing.T) {
 	)
 	runner, _ := newTestRunner(t, testConfig(), client, &scriptedTool{name: "echo"})
 	runner.inbox = box
+	var recorded []llm.Message
+	runner.SetPersist(func(batch []llm.Message) error {
+		recorded = append(recorded, batch...)
+		return nil
+	}, nil)
 
 	res, err := runner.Run(context.Background(), RunConfig{Messages: userStart("go")})
 	if err != nil {
@@ -436,12 +443,16 @@ func TestProcessEventRidesOnTheLastToolResult(t *testing.T) {
 	assertShape(t, res.FinalMessages,
 		"user",
 		"assistant+tool_calls", "tool:echo",
+		"user", // the event
 		"assistant",
 	)
-	toolResult := res.FinalMessages[2]
-	if !strings.Contains(toolResult.Content, "<system-reminder>") ||
-		!strings.Contains(toolResult.Content, "exited with status 1") {
-		t.Errorf("the process event was not appended to the tool result: %q", toolResult.Content)
+	event := res.FinalMessages[3].Content
+	if !IsReminder(event) || !strings.Contains(event, "exited with status 1") {
+		t.Errorf("the model was told %q", event)
+	}
+	// The prompt is recorded by the caller.
+	if want := res.FinalMessages[1:]; !reflect.DeepEqual(recorded, want) {
+		t.Errorf("recorded %+v\nwant what the model was sent, %+v", recorded, want)
 	}
 }
 

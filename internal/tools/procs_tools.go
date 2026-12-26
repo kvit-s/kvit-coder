@@ -162,6 +162,7 @@ func (t *ShellStartTool) Call(ctx context.Context, args json.RawMessage) (any, e
 	if err != nil {
 		return nil, RuntimeError(err.Error())
 	}
+	t.toolCtx.noteProcessStart(id)
 	info, _ := t.registry.Status(id)
 	report := info.Report
 	if report == "" {

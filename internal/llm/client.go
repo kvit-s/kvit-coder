@@ -475,7 +475,7 @@ func (c *Client) postJSON(ctx context.Context, path string, body *requestBody, r
 		}
 
 		// Send it and read the whole answer
-		answer, err := c.exchange(httpReq, reply)
+		answer, err := c.exchangeCounted(httpReq, reply)
 		if err != nil {
 			// The endpoint ended the reply with an error that asking again
 			// would not change.
@@ -550,6 +550,9 @@ type answer struct {
 	body   []byte
 	// truncated says the body was read only partially.
 	truncated bool
+	// began says a status other than 200 is an error the endpoint sent in its
+	// stream, after it had begun to answer with 200.
+	began bool
 }
 
 // exchange sends one attempt of a request and reads its answer to the end.
@@ -588,7 +591,7 @@ func (c *Client) exchange(req *http.Request, reply func() streamedReply) (*answe
 		var refused *streamedError
 		switch {
 		case errors.As(err, &refused) && refused.status != 0:
-			out.status, out.body = refused.status, refused.body
+			out.status, out.body, out.began = refused.status, refused.body, true
 			return out, nil
 		case errors.As(err, &refused):
 			return nil, err

@@ -532,6 +532,30 @@ func TestFormatPlanUsage(t *testing.T) {
 	}
 }
 
+// TestFormatTurnCost: the turn-end line for what the turn cost, as each way of
+// paying gives it.
+func TestFormatTurnCost(t *testing.T) {
+	usd := func(f float64) *float64 { return &f }
+	for _, tc := range []struct {
+		cost *llm.TurnCost
+		want string
+	}{
+		{nil, ""},
+		{&llm.TurnCost{}, ""},
+		{&llm.TurnCost{BillingSource: "mixed"}, ""},
+		{&llm.TurnCost{APIUSD: usd(0.01234), ChargedUSD: usd(0), BillingSource: "go", Allowance: usd(0.5)}, "$0.0123 at API prices, $0 charged (Go plan)"},
+		{&llm.TurnCost{APIUSD: usd(1.256), ChargedUSD: usd(1.256), BillingSource: "balance"}, "$1.26 charged (balance)"},
+		{&llm.TurnCost{APIUSD: usd(0), ChargedUSD: usd(0), BillingSource: "free"}, "$0 charged (free model)"},
+		{&llm.TurnCost{APIUSD: usd(0.00004), BillingSource: "byok"}, "under $0.0001 at API prices (your own provider key)"},
+		{&llm.TurnCost{APIUSD: usd(0.75), ChargedUSD: usd(0.25), BillingSource: "mixed"}, "$0.75 at API prices, $0.25 charged (paid for in more than one way)"},
+		{&llm.TurnCost{ChargedUSD: usd(0.0999)}, "$0.0999 charged"},
+	} {
+		if got := FormatTurnCost(tc.cost); got != tc.want {
+			t.Errorf("cost = %q, want %q", got, tc.want)
+		}
+	}
+}
+
 // TestFormatTokens: the k/M scale the window count uses.
 func TestFormatTokens(t *testing.T) {
 	cases := []struct {

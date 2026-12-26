@@ -172,6 +172,26 @@ back and `ToolsForServers` describes its tools from
 cache key is the resolved command line, and it has a one-week time-to-live
 because a server launched as `@latest` changes its tools when it is updated.
 
+**A turn's cost is counted where requests are sent, through the context.**
+`internal/llm/cost.go` reads OpenCode's cost from each reply and adds it to the
+`CostMeter` in the request's context, which `kvit-coder acp` puts there and
+sends as `_meta.kvit.turnCost` (`docs/cli.md`, "What a turn cost"). A model
+request made for a turn must therefore use a context derived from the turn's,
+or its cost is missing from the total. `stats.TotalCost` and the session's cost
+are separate and come only from OpenRouter's generation stats.
+
+**An ACP client is told a background command ended only after the model was.**
+Kvit Works ends a turn, and closes the process, once every command it was told
+of has ended. `reportTasks` (`cmd/kvit-coder/acp_report.go`) therefore holds
+back one that ended by itself until the registry has it as told to the model,
+and a pass such a command wakes reports ends only when it is over. The client is
+told of each command through `ToolContext.SetOnProcessStart` rather than from
+`Shell.start`'s result, which a `Batch` or a tool group wraps in its own;
+`Observe.add` is left out because its command never ends by itself. Background
+subagents never outlive the turn: the model is reminded of them before it ends
+one (`SubagentTool.BeforeEnd`), and `repl.RunTurn` stops what is left
+(`Runner.StopSubagents`).
+
 **`KVIT_RUN_ID` pins the backend.** The opencode.ai endpoint routes by the
 `x-opencode-session` header, so two agents running at once must not share a
 value, and reopening a session must reuse its old one or the prompt cache is

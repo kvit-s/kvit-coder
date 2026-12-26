@@ -52,6 +52,11 @@ type ToolContext struct {
 	formAskerMu sync.Mutex
 	formAsker   FormAsker
 
+	// onProcessStart, when set, is told the id of each background process
+	// Shell.start starts.
+	onProcessStartMu sync.Mutex
+	onProcessStart   func(id string)
+
 	// promptWait is how long this process has spent, in total, waiting for a
 	// person to answer a prompt. The agent loop subtracts it from a tool's
 	// elapsed time before deciding the tool timed out: a read that waited two
@@ -95,6 +100,8 @@ type ToolContext struct {
 	// question about what to do next (agent.AskNext).
 	workMu sync.Mutex
 	work   int
+	// writes is how many of those wrote a file (RecordEditedPath).
+	writes int
 
 	// subagentChild marks a ToolContext that belongs to a Subagent child
 	// loop. A nested prompt has no UI and would wedge the turn, so every
@@ -102,6 +109,9 @@ type ToolContext struct {
 	// permission asker) resolves to deny inside the child.
 	subagentMu    sync.Mutex
 	subagentChild bool
+	// subagents is the turn's own pool of children (NewSubagentTool), nil when
+	// the Subagent tools are off and in a child.
+	subagents *SubagentTool
 
 	// editedPaths are the absolute paths this context successfully mutated
 	// this turn (every Edit/Write/DeleteLines application records here and
@@ -258,6 +268,27 @@ func (tc *ToolContext) FormAsker() FormAsker {
 	tc.formAskerMu.Lock()
 	defer tc.formAskerMu.Unlock()
 	return tc.formAsker
+}
+
+// SetOnProcessStart has fn told the id of each background process Shell.start
+// starts, while the call that started it still runs. That may be a call to
+// Batch or to a tool group, whose own result is not Shell.start's.
+func (tc *ToolContext) SetOnProcessStart(fn func(id string)) {
+	tc.onProcessStartMu.Lock()
+	defer tc.onProcessStartMu.Unlock()
+	tc.onProcessStart = fn
+}
+
+func (tc *ToolContext) noteProcessStart(id string) {
+	if tc == nil {
+		return
+	}
+	tc.onProcessStartMu.Lock()
+	fn := tc.onProcessStart
+	tc.onProcessStartMu.Unlock()
+	if fn != nil {
+		fn(id)
+	}
 }
 
 // SetInteractive records whether someone is at the terminal to answer a tool
@@ -462,6 +493,15 @@ func (tc *ToolContext) AcceptedReport() *report.Report {
 	return tc.acceptedReport
 }
 
+// Subagents is the pool of the turn's subagents, nil for none. Its methods for
+// the turn's end may be called on nil.
+func (tc *ToolContext) Subagents() *SubagentTool {
+	if tc == nil {
+		return nil
+	}
+	return tc.subagents
+}
+
 // Finish records that the model called Finish, with its summary of the work.
 // Under --until-done that call, and nothing else, ends the turn; the loop reads
 // it after each round of tool calls, as it reads an accepted report.
@@ -606,7 +646,10 @@ func (tc *ToolContext) RecordEditedPath(absPath string) {
 	}
 	tc.editedPaths[abs] = true
 	tc.editedMu.Unlock()
-	tc.NoteWork()
+	tc.workMu.Lock()
+	defer tc.workMu.Unlock()
+	tc.work++
+	tc.writes++
 }
 
 // NoteWork records one call that wrote a file or ran a shell command that
@@ -630,6 +673,17 @@ func (tc *ToolContext) WorkDone() int {
 	tc.workMu.Lock()
 	defer tc.workMu.Unlock()
 	return tc.work
+}
+
+// RanChangingCommand reports whether any of that work was a command, which can
+// change files that EditedPaths does not have.
+func (tc *ToolContext) RanChangingCommand() bool {
+	if tc == nil {
+		return false
+	}
+	tc.workMu.Lock()
+	defer tc.workMu.Unlock()
+	return tc.work > tc.writes
 }
 
 // EditedPaths returns the absolute paths this context mutated, sorted for

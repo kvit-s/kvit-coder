@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -377,6 +378,354 @@ func TestSubagentKillIsolatesSiblings(t *testing.T) {
 	got := out.(*SubagentCallResult)
 	if !got.Killed || !strings.Contains(got.Result, "[killed:") {
 		t.Errorf("killed result %+v lacks the killed flag/label", got)
+	}
+}
+
+// At the turn's end the children still running are ended: each is asked to stop
+// and has the grace to do so, and is then cancelled. One that had finished is
+// left as it is, and none counts against the next turn's limit.
+func TestSubagentStopChildren(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := &config.Config{}
+		gate := newGateStubRunner()
+		tool, reg := phase3Fixture(t, cfg, gate)
+		done := startChild(t, reg, "task done", "work")
+		gate.releaseDesc("task done")
+		collectChild(t, reg, done)
+		startChild(t, reg, "task B", "work")
+		time.Sleep(time.Second)
+		startChild(t, reg, "task A", "work")
+		synctest.Wait()
+
+		// Task B stops when asked; the stub does not heed the asking, so task A
+		// is only ended by being cancelled.
+		go func() {
+			for _, p := range gate.started {
+				if p.Description == "task B" {
+					<-p.Stop
+					gate.releaseDesc("task B")
+				}
+			}
+		}()
+		began := time.Now()
+		stopped := tool.StopChildren(20 * time.Second)
+		if got := fmt.Sprint(stopped); got != "[task B task A]" {
+			t.Errorf("stopped %s, want task B and task A in the order they began", got)
+		}
+		if took := time.Since(began); took != 20*time.Second {
+			t.Errorf("it took %v, want the 20s of grace", took)
+		}
+		tool.poolMu.Lock()
+		running := tool.running
+		tool.poolMu.Unlock()
+		if running != 0 {
+			t.Errorf("%d children still count as running", running)
+		}
+		if again := tool.StopChildren(time.Hour); again != nil {
+			t.Errorf("a second call stopped %v", again)
+		}
+	})
+}
+
+// What a stopped child had changed is said the way the model names files, up to
+// ten of them, and commands are mentioned because what they changed is not
+// known. Killing one hands its changes to the parent, whether or not its result
+// is read, once: a file read again since may be edited.
+func TestSubagentStoppedSaysWhatItChanged(t *testing.T) {
+	cfg := &config.Config{}
+	gate := newGateStubRunner()
+	tool, reg := phase3Fixture(t, cfg, gate)
+	root := cfg.Workspace.Root
+	in := func(names ...string) (paths []string) {
+		for _, name := range names {
+			paths = append(paths, filepath.Join(root, name))
+		}
+		return paths
+	}
+	var many []string
+	for i := range 12 {
+		many = append(many, fmt.Sprintf("f%02d", i))
+	}
+	outside := filepath.Join(t.TempDir(), "other.go")
+	for _, tc := range []struct {
+		name     string
+		wrote    []string
+		commands int
+		want     string
+	}{
+		{name: "nothing"},
+		{"one file twice", append(in("a/b.go"), in("a/b.go")...), 0, "it had changed a/b.go"},
+		{"files", append(in("b.go", "a.go"), outside), 0, "a.go, b.go and "},
+		{"many files", in(many...), 0, "it had changed f00, f01, f02, f03, f04, f05, f06, f07, f08, f09 and 2 more files"},
+		{"a command", nil, 1, "it had run commands that may have changed files"},
+		{"both", in("a.go"), 2, "it had changed a.go, and run commands that may have changed others"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, how := range []string{"killed", "at the turn's end"} {
+				tool.toolCtx = NewToolContext()
+				desc := tc.name + " " + how
+				handle := startChild(t, reg, desc, "work")
+				child := tool.children()[len(tool.children())-1].prep.childCtx
+				for _, path := range tc.wrote {
+					child.RecordEditedPath(path)
+				}
+				for range tc.commands {
+					child.NoteWork()
+				}
+				said := ""
+				if how == "killed" {
+					out, err := reg.Get("Subagent.kill").Call(context.Background(), mustJSON(map[string]any{"handle": handle}))
+					if err != nil {
+						t.Fatal(err)
+					}
+					said, _ = out.(map[string]any)["changed"].(string)
+				} else {
+					said = strings.Join(tool.StopChildren(0), "; ")
+				}
+				if tc.want == "" {
+					if want := map[string]string{"killed": "", "at the turn's end": desc}[how]; said != want {
+						t.Errorf("%s: it said %q, want %q", how, said, want)
+					}
+				} else if !strings.Contains(said, tc.want) {
+					t.Errorf("%s: it said %q, want %q in it", how, said, tc.want)
+				}
+				if how != "killed" {
+					continue
+				}
+				if got := tool.toolCtx.WorkDone() > 0; got != (tc.want != "") {
+					t.Errorf("the parent's turn counts the child's work: %v", got)
+				}
+				for _, path := range tc.wrote {
+					if !tool.toolCtx.IsStalePath(path) {
+						t.Errorf("the parent may edit %s without reading it again", path)
+					}
+				}
+				for _, path := range tc.wrote {
+					tool.toolCtx.ClearStalePath(path)
+				}
+				result := collectChild(t, reg, handle).Result
+				if !strings.Contains(result, tc.want) || !strings.HasPrefix(result, "[killed: ") {
+					t.Errorf("its result is %q, want %q in it", result, tc.want)
+				}
+				for _, path := range tc.wrote {
+					if tool.toolCtx.IsStalePath(path) {
+						t.Errorf("%s has to be read a second time", path)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A child that ran out of time or iterations was stopped too, waited for or not.
+// One that finished says for itself what it did.
+func TestSubagentAtALimitSaysWhatItChanged(t *testing.T) {
+	for want, end := range map[string]SubagentRunResult{
+		"[timed_out: ":        {Text: "so far", TimedOut: true},
+		"[budget_exhausted: ": {Text: "so far", BudgetExhausted: true},
+		"so far":              {Text: "so far"},
+	} {
+		cfg := &config.Config{}
+		tool, reg := phase3Fixture(t, cfg, nil)
+		tool.SetRunner(&stubSubRunner{fn: func(p SubagentRunParams) (SubagentRunResult, error) {
+			p.ToolCtx.RecordEditedPath(filepath.Join(cfg.Workspace.Root, "a.go"))
+			return end, nil
+		}})
+		waited, err := tool.Call(context.Background(), mustJSON(map[string]any{"description": "edit", "prompt": "work"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for how, result := range map[string]string{
+			"waited for":        waited.(*SubagentCallResult).Result,
+			"in the background": collectChild(t, reg, startChild(t, reg, "edit", "work")).Result,
+		} {
+			said := strings.Contains(result, "\n[before it was stopped, it had changed a.go; that work may be half done]\nso far")
+			if !strings.HasPrefix(result, want) || said != (want != "so far") {
+				t.Errorf("%s, the result is %q", how, result)
+			}
+		}
+	}
+}
+
+// A child that was stopped, at the turn's end or at its time limit, is not asked
+// for what it still owes, and its result does not say that it was.
+func TestStoppedSubagentGetsNoFollowUp(t *testing.T) {
+	schema := map[string]any{"type": "object"}
+	for _, tc := range []struct {
+		name   string
+		schema any
+		want   string
+	}{
+		{"summary", nil, "[summary_missing: the child was stopped before it had written one]"},
+		{"schema", schema, "[schema_unsatisfied: the child was stopped before a valid structured_output call; what follows is the partial summary]\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cfg := &config.Config{}
+				tool, reg := phase3Fixture(t, cfg, nil)
+				limit := secondsToDuration(cfg.Tools.Subagent.ResolvedTimeoutS())
+				stub := &stubSubRunner{startFn: func(p SubagentRunParams) (*SubagentSession, SubagentRunResult, error) {
+					select {
+					case <-p.Stop:
+						return NewSubagentSession(nil), SubagentRunResult{}, nil
+					case <-time.After(limit + time.Second):
+						return NewSubagentSession(nil), SubagentRunResult{TimedOut: true}, nil
+					}
+				}}
+				tool.SetRunner(stub)
+				args := map[string]any{"description": "edit", "prompt": "work"}
+				if tc.schema != nil {
+					args["output_schema"] = tc.schema
+				}
+				waited, err := tool.Call(context.Background(), mustJSON(args))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := waited.(*SubagentCallResult).Result; !strings.HasPrefix(got, "[timed_out: ") || !strings.HasSuffix(got, "\n"+tc.want) {
+					t.Errorf("at its limit the result is %q, want %q at its end", got, tc.want)
+				}
+				spy := &reportSpy{}
+				tool.SetReporter(func(string, string) SubagentReport { return spy })
+				if _, err := reg.Get("Subagent.start").Call(WithCallID(context.Background(), "call_1"), mustJSON(args)); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				tool.StopChildren(time.Second)
+				if spy.result.Text != tc.want || fmt.Sprint(spy.endedStates()) != "[stopped]" {
+					t.Errorf("at the turn's end it is reported %v with %q, want stopped with %q", spy.endedStates(), spy.result.Text, tc.want)
+				}
+				if stub.continues != 0 {
+					t.Errorf("%d follow-ups were sent", stub.continues)
+				}
+			})
+		})
+	}
+}
+
+// A model about to end its turn is told of the children it has not heard from:
+// of running ones twice in a row, and again once it has done something about
+// one, and of a finished one it did not read once. Collected and killed children
+// are not mentioned.
+func TestSubagentBeforeEnd(t *testing.T) {
+	cfg := &config.Config{}
+	gate := newGateStubRunner()
+	gate.fail["task F"] = true
+	tool, reg := phase3Fixture(t, cfg, gate)
+	lines := func() string {
+		var out []string
+		for _, line := range strings.Split(tool.toolCtx.Subagents().BeforeEnd(), "\n") {
+			if rest, ok := strings.CutPrefix(line, "- "); ok {
+				out = append(out, rest)
+			}
+		}
+		return strings.Join(out, "; ")
+	}
+	expect := func(when, want string) {
+		t.Helper()
+		if got := lines(); got != want {
+			t.Errorf("%s the model is told %q, want %q", when, got, want)
+		}
+	}
+	call := func(name, handle string) {
+		t.Helper()
+		if _, err := reg.Get(name).Call(context.Background(), mustJSON(map[string]any{"handle": handle})); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	expect("with no children", "")
+
+	a := startChild(t, reg, "task A", "work")
+	expect("with one running", "sub1 (task A): still running")
+	expect("a second time", "sub1 (task A): still running")
+	expect("a third time", "")
+	call("Subagent.status", a)
+	expect("after asking after it", "sub1 (task A): still running")
+	b := startChild(t, reg, "task B", "work")
+	expect("with another", "sub1 (task A): still running; sub2 (task B): still running")
+	call("Subagent.kill", b)
+	expect("with that one killed", "sub1 (task A): still running")
+
+	gate.releaseDesc("task A")
+	call("Subagent.wait", a)
+	expect("with it finished", "sub1 (task A): finished, its result not read")
+	expect("the next time", "")
+	f := startChild(t, reg, "task F", "work")
+	call("Subagent.wait", f)
+	expect("with one that failed", "sub1 (task A): finished, its result not read; sub3 (task F): failed, its error not read")
+	collectChild(t, reg, a)
+	expect("with the first read", "")
+
+	if got := NewToolContext().Subagents().BeforeEnd(); got != "" {
+		t.Errorf("a turn with no Subagent tool is told %q", got)
+	}
+}
+
+// Report and Finish end a turn as a reply does, so they are refused with the
+// same words, and taken once the subagent has been read. The refusal is not one
+// of the report's failed attempts.
+func TestReportAndFinishWaitForSubagents(t *testing.T) {
+	for name, args := range map[string]string{
+		"Finish": `{"summary":"Done."}`,
+		"Report": validReportArgs,
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := &config.Config{}
+			gate := newGateStubRunner()
+			pool, reg := phase3Fixture(t, cfg, gate)
+			var tool Tool = NewFinishTool(cfg, pool.toolCtx)
+			if name == "Report" {
+				tool = NewReportTool(cfg, pool.toolCtx)
+			}
+			ended := func() bool {
+				_, finished := pool.toolCtx.Finished()
+				return finished || pool.toolCtx.AcceptedReport() != nil
+			}
+			handle := startChild(t, reg, "task A", "work")
+			_, err := tool.Call(context.Background(), json.RawMessage(args))
+			if err == nil || !strings.Contains(err.Error(), "sub1 (task A): still running") || !strings.HasSuffix(err.Error(), "Then call "+name+" again.") {
+				t.Errorf("with a subagent running it answered %v", err)
+			}
+			if ended() || pool.toolCtx.ReportRepairs() != 0 {
+				t.Errorf("the turn ended: %v, failed attempts: %d", ended(), pool.toolCtx.ReportRepairs())
+			}
+			gate.releaseDesc("task A")
+			collectChild(t, reg, handle)
+			if _, err := tool.Call(context.Background(), json.RawMessage(args)); err != nil || !ended() {
+				t.Errorf("once the subagent was read it answered %v", err)
+			}
+		})
+	}
+}
+
+// What a child used is counted once: with its result when it is collected, and
+// otherwise at the turn's end.
+func TestSubagentUseIsCountedOnce(t *testing.T) {
+	cfg := &config.Config{}
+	gate := newGateStubRunner()
+	tool, reg := phase3Fixture(t, cfg, gate)
+	read := startChild(t, reg, "read", "work")
+	unread := startChild(t, reg, "unread", "work")
+	gate.releaseDesc("read")
+	gate.releaseDesc("unread")
+	if got := collectChild(t, reg, read).ChildStats(); got == nil || got.TotalPromptTokens != 10 {
+		t.Errorf("the first result has %+v", got)
+	}
+	again := collectChild(t, reg, read)
+	if got := again.ChildStats(); got != nil {
+		t.Errorf("the second result has %+v to add again", got)
+	}
+	if again.Result != "result read" {
+		t.Errorf("the second result is %q", again.Result)
+	}
+	if _, err := reg.Get("Subagent.wait").Call(context.Background(), mustJSON(map[string]any{"handle": unread})); err != nil {
+		t.Fatal(err)
+	}
+	tool.StopChildren(0)
+	if got := tool.UncollectedStats(); got.TotalPromptTokens != 10 || got.TotalCompletionTokens != 20 || got.Steps != 2 {
+		t.Errorf("the turn's end counted %+v, want the unread child's 10 and 20 tokens", got)
+	}
+	if got := tool.UncollectedStats(); got.TotalPromptTokens != 0 {
+		t.Errorf("a second look counted %+v", got)
 	}
 }
 

@@ -42,6 +42,20 @@ func NormalizeAndValidatePath(workspaceRoot, inputPath string) (string, bool, er
 	return absPath, outside, nil
 }
 
+// displayPathFrom renders an absolute path the way the model reuses it: relative
+// to the workspace with slashes, absolute only outside the workspace.
+func displayPathFrom(workspaceRoot, abs string) string {
+	workspaceAbs, err := filepath.Abs(workspaceRoot)
+	if err != nil {
+		return filepath.ToSlash(abs)
+	}
+	rel, err := filepath.Rel(workspaceAbs, abs)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return filepath.ToSlash(abs)
+	}
+	return filepath.ToSlash(rel)
+}
+
 // pathOutsideWorkspace reports whether absPath escapes workspaceAbs on unix.
 // An unrelatable pair returns an error; callers skip such paths, preserving
 // the long-standing contract the shell tests rely on (a relative workspace
