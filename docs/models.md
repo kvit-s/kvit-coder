@@ -111,7 +111,10 @@ Read that section before sending private code to a free model.
 | Nemotron 3.5 Lightning Free | `nemotron-3.5-lightning-free` | chat completions |
 | Jev 1.13 Free | `jev-1.13-free` | not supported here |
 
-Jev is served at `/v1/systemone`, which kvit-coder does not speak.
+Jev is served at `/v1/systemone` and answers typed questions instead of
+chatting, so it cannot be a row of `models:`.
+[`kvit-coder decide`](cli.md#kvit-coder-decide) sends one question to the
+decision models of the Go plan.
 
 ```yaml
 models:

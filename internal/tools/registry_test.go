@@ -2,13 +2,12 @@ package tools
 
 import (
 	"encoding/json"
-	"os"
 	"testing"
 	"time"
 )
 
 func TestRegistry_EnableAndGet(t *testing.T) {
-	tempMgr := NewTempFileManager(os.TempDir())
+	tempMgr := NewTempFileManager(t.TempDir())
 	defer tempMgr.CleanupAll()
 	registry := NewRegistry()
 	tool := NewShellTool(newTestConfig(), 10*time.Second, tempMgr)
@@ -35,7 +34,7 @@ func TestRegistry_GetNonExistent(t *testing.T) {
 }
 
 func TestRegistry_Specs(t *testing.T) {
-	tempMgr := NewTempFileManager(os.TempDir())
+	tempMgr := NewTempFileManager(t.TempDir())
 	defer tempMgr.CleanupAll()
 	registry := NewRegistry()
 	tool := NewShellTool(newTestConfig(), 10*time.Second, tempMgr)
@@ -97,7 +96,7 @@ func TestRegistry_ModelToolNameAliasCollision(t *testing.T) {
 }
 
 func TestRegistry_All(t *testing.T) {
-	tempMgr := NewTempFileManager(os.TempDir())
+	tempMgr := NewTempFileManager(t.TempDir())
 	defer tempMgr.CleanupAll()
 	registry := NewRegistry()
 	tool1 := NewShellTool(newTestConfig(), 10*time.Second, tempMgr)
@@ -110,7 +109,7 @@ func TestRegistry_All(t *testing.T) {
 }
 
 func TestRegistry_ExtractToolCallsFromText_AnthropicFormat(t *testing.T) {
-	tempMgr := NewTempFileManager(os.TempDir())
+	tempMgr := NewTempFileManager(t.TempDir())
 	defer tempMgr.CleanupAll()
 	registry := NewRegistry()
 	tool := NewShellTool(newTestConfig(), 10*time.Second, tempMgr)
@@ -199,7 +198,7 @@ func TestRegistry_ExtractToolCallsFromText_AnthropicFormat(t *testing.T) {
 }
 
 func TestRegistry_ExtractToolCallsFromText_JSONInToolCall(t *testing.T) {
-	tempMgr := NewTempFileManager(os.TempDir())
+	tempMgr := NewTempFileManager(t.TempDir())
 	defer tempMgr.CleanupAll()
 	registry := NewRegistry()
 	tool := NewShellTool(newTestConfig(), 10*time.Second, tempMgr)

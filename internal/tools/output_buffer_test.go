@@ -1,13 +1,12 @@
 package tools
 
 import (
-	"os"
 	"strings"
 	"testing"
 )
 
 func TestOutputBuffer_SmallOutput(t *testing.T) {
-	tempMgr := NewTempFileManager(os.TempDir())
+	tempMgr := NewTempFileManager(t.TempDir())
 	defer tempMgr.CleanupAll()
 
 	buf := NewOutputBuffer(tempMgr)
@@ -32,7 +31,7 @@ func TestOutputBuffer_SmallOutput(t *testing.T) {
 }
 
 func TestOutputBuffer_LargeLineCount(t *testing.T) {
-	tempMgr := NewTempFileManager(os.TempDir())
+	tempMgr := NewTempFileManager(t.TempDir())
 	defer tempMgr.CleanupAll()
 
 	buf := NewOutputBuffer(tempMgr)
@@ -68,7 +67,7 @@ func TestOutputBuffer_LargeLineCount(t *testing.T) {
 }
 
 func TestOutputBuffer_LargeByteCount(t *testing.T) {
-	tempMgr := NewTempFileManager(os.TempDir())
+	tempMgr := NewTempFileManager(t.TempDir())
 	defer tempMgr.CleanupAll()
 
 	buf := NewOutputBuffer(tempMgr)
@@ -98,7 +97,7 @@ func TestOutputBuffer_LargeByteCount(t *testing.T) {
 }
 
 func TestOutputBuffer_SpillToTempFile(t *testing.T) {
-	tempMgr := NewTempFileManager(os.TempDir())
+	tempMgr := NewTempFileManager(t.TempDir())
 	defer tempMgr.CleanupAll()
 
 	buf := NewOutputBuffer(tempMgr)
@@ -132,7 +131,7 @@ func TestOutputBuffer_SpillToTempFile(t *testing.T) {
 }
 
 func TestOutputBuffer_ExactlyAtThreshold(t *testing.T) {
-	tempMgr := NewTempFileManager(os.TempDir())
+	tempMgr := NewTempFileManager(t.TempDir())
 	defer tempMgr.CleanupAll()
 
 	buf := NewOutputBuffer(tempMgr)
@@ -167,7 +166,7 @@ func TestOutputBuffer_ExactlyAtThreshold(t *testing.T) {
 }
 
 func TestOutputBuffer_JustAboveThreshold(t *testing.T) {
-	tempMgr := NewTempFileManager(os.TempDir())
+	tempMgr := NewTempFileManager(t.TempDir())
 	defer tempMgr.CleanupAll()
 
 	buf := NewOutputBuffer(tempMgr)

@@ -3,7 +3,6 @@ package tools
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,7 +10,7 @@ import (
 )
 
 func TestShellTool_Name(t *testing.T) {
-	tempMgr := NewTempFileManager(os.TempDir())
+	tempMgr := NewTempFileManager(t.TempDir())
 	defer tempMgr.CleanupAll()
 	tool := NewShellTool(newTestConfig(), 10*time.Second, tempMgr)
 	if tool.Name() != "Shell" {
@@ -20,7 +19,7 @@ func TestShellTool_Name(t *testing.T) {
 }
 
 func TestShellTool_ValidCommand(t *testing.T) {
-	tempMgr := NewTempFileManager(os.TempDir())
+	tempMgr := NewTempFileManager(t.TempDir())
 	defer tempMgr.CleanupAll()
 	tool := NewShellTool(newTestConfig(), 10*time.Second, tempMgr)
 
@@ -44,7 +43,7 @@ func TestShellTool_ValidCommand(t *testing.T) {
 }
 
 func TestShellTool_BlockedCommand(t *testing.T) {
-	tempMgr := NewTempFileManager(os.TempDir())
+	tempMgr := NewTempFileManager(t.TempDir())
 	defer tempMgr.CleanupAll()
 	tool := NewShellTool(newTestConfig(), 10*time.Second, tempMgr)
 
@@ -55,7 +54,7 @@ func TestShellTool_BlockedCommand(t *testing.T) {
 }
 
 func TestShellTool_InterpreterOneLiners(t *testing.T) {
-	tempMgr := NewTempFileManager(os.TempDir())
+	tempMgr := NewTempFileManager(t.TempDir())
 	defer tempMgr.CleanupAll()
 
 	cmd := json.RawMessage(`{"command": "python3 -c \"print(1+1)\""}`)
@@ -84,7 +83,7 @@ func TestShellTool_InterpreterOneLiners(t *testing.T) {
 }
 
 func TestShellTool_WordBoundaryBlocks(t *testing.T) {
-	tempMgr := NewTempFileManager(os.TempDir())
+	tempMgr := NewTempFileManager(t.TempDir())
 	defer tempMgr.CleanupAll()
 	tool := NewShellTool(newTestConfig(), 10*time.Second, tempMgr)
 
@@ -160,7 +159,7 @@ func TestShellTool_WordBoundaryBlocks(t *testing.T) {
 }
 
 func TestShellRmRootHomeNarrowing(t *testing.T) {
-	tempMgr := NewTempFileManager(os.TempDir())
+	tempMgr := NewTempFileManager(t.TempDir())
 	defer tempMgr.CleanupAll()
 	tool := NewShellTool(newTestConfig(), 10*time.Second, tempMgr)
 
@@ -203,7 +202,7 @@ func jsonString(s string) string {
 }
 
 func TestShellTool_Allowlist(t *testing.T) {
-	tempMgr := NewTempFileManager(os.TempDir())
+	tempMgr := NewTempFileManager(t.TempDir())
 	defer tempMgr.CleanupAll()
 	cfg := newTestConfig()
 	cfg.Tools.Shell.AllowedCommands = []string{"ls", "echo"}
@@ -223,7 +222,7 @@ func TestShellTool_Allowlist(t *testing.T) {
 }
 
 func TestShellTool_CdCommand(t *testing.T) {
-	tempMgr := NewTempFileManager(os.TempDir())
+	tempMgr := NewTempFileManager(t.TempDir())
 	defer tempMgr.CleanupAll()
 	tool := NewShellTool(newTestConfig(), 10*time.Second, tempMgr)
 
@@ -283,7 +282,7 @@ func TestShellTool_CdCommand(t *testing.T) {
 }
 
 func TestShellAdvancedTool_ExtractCdTarget(t *testing.T) {
-	tempMgr := NewTempFileManager(os.TempDir())
+	tempMgr := NewTempFileManager(t.TempDir())
 	defer tempMgr.CleanupAll()
 	tool := NewShellAdvancedTool(newTestConfig(), 10*time.Second, tempMgr)
 
@@ -312,7 +311,7 @@ func TestShellAdvancedTool_ExtractCdTarget(t *testing.T) {
 }
 
 func TestShellAdvancedTool_ResolveCdPath(t *testing.T) {
-	tempMgr := NewTempFileManager(os.TempDir())
+	tempMgr := NewTempFileManager(t.TempDir())
 	defer tempMgr.CleanupAll()
 	tool := NewShellAdvancedTool(newTestConfig(), 10*time.Second, tempMgr)
 
@@ -345,7 +344,7 @@ func TestShellAdvancedTool_ResolveCdPath(t *testing.T) {
 // refused rather than queued for someone. dd and mkfs are the exception, since
 // a wrong answer there cannot be taken back.
 func TestShellTool_YoloAnswersTheAsks(t *testing.T) {
-	tempMgr := NewTempFileManager(os.TempDir())
+	tempMgr := NewTempFileManager(t.TempDir())
 	defer tempMgr.CleanupAll()
 
 	plain := NewShellTool(newTestConfig(), 10*time.Second, tempMgr)
@@ -382,7 +381,7 @@ func TestShellTool_YoloAnswersTheAsks(t *testing.T) {
 // A Shell call is a change unless its command only reads, which is what lets
 // a turn that ran nothing but ls end without a check block.
 func TestShellCallsThatOnlyReadAreNotChanges(t *testing.T) {
-	tempMgr := NewTempFileManager(os.TempDir())
+	tempMgr := NewTempFileManager(t.TempDir())
 	defer tempMgr.CleanupAll()
 	shell := NewShellTool(newTestConfig(), 10*time.Second, tempMgr)
 	advanced := NewShellAdvancedTool(newTestConfig(), 10*time.Second, tempMgr)
@@ -405,7 +404,7 @@ func TestShellCallsThatOnlyReadAreNotChanges(t *testing.T) {
 func TestShellAdvancedTool_HidesModelKeys(t *testing.T) {
 	t.Setenv("KVIT_TEST_MODEL_KEY", "secret")
 	t.Setenv("KVIT_TEST_OTHER", "passed on")
-	tempMgr := NewTempFileManager(os.TempDir())
+	tempMgr := NewTempFileManager(t.TempDir())
 	defer tempMgr.CleanupAll()
 	cfg := newTestConfig()
 	cfg.LLM.APIKeyEnv = "KVIT_TEST_MODEL_KEY"

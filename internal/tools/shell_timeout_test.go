@@ -2,7 +2,6 @@ package tools
 
 import (
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -10,7 +9,7 @@ import (
 
 // Both shell tools tell the model the limits in force, not figures of their own.
 func TestShellToolsGiveTheTimeoutsInForce(t *testing.T) {
-	tempMgr := NewTempFileManager(os.TempDir())
+	tempMgr := NewTempFileManager(t.TempDir())
 	defer tempMgr.CleanupAll()
 	for _, limits := range [][2]int{{120, 600}, {86400, 86400}} {
 		cfg := newTestConfig()

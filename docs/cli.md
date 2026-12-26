@@ -490,6 +490,59 @@ endpoint" are not listed: kvit-coder keeps no list of what they serve.
   Standard error says why, and also names each fetch that failed when the list
   was printed all the same.
 
+### kvit-coder decide
+
+`kvit-coder decide [--base-url <url>]` sends one request to a decision model of
+the OpenCode Go subscription and prints the answer. A decision model, such as
+`jev-1.16`, answers typed questions about a text (yes or no, a choice, a score)
+with probabilities instead of writing a reply. The command lets another program
+ask one without reading the person's key. It runs no turn and makes no session.
+
+It reads the JSON request from standard input and sends it unchanged:
+
+```bash
+kvit-coder decide <<'JSON'
+{"model": "jev-1.16",
+ "state": {"task": "Fix a typo in the README"},
+ "questions": {"difficulty": {"type": "score",
+   "instructions": "How much work is this for a coding agent?",
+   "criteria": ["An edit in one known place", "A change across several parts"]}}}
+JSON
+```
+
+The answer is printed as it came, on one line and without a newline after it;
+it is spread out here:
+
+```json
+{"model": "jev-1.16",
+ "answers": {"difficulty": {"type": "score", "score": 0, "confidence": 1,
+   "legend": {"0": "An edit in one known place", "1": "A change across several parts"},
+   "probabilities": {"0": 1, "1": 0}}},
+ "usage": {"input_tokens": 315, "output_tokens": 17, "cost": 0,
+   "opencode": {"billing_source": "go", "list_cost": 0.00000662, "allowance": 0.00003969,
+     "tokens": {"input": 315, "output": 17, "reasoning": 0, "cache_read": 0,
+       "cache_write_5m": 0, "cache_write_1h": 0}}}}
+```
+
+`usage.opencode.allowance` is how much the request counted against the plan's
+limits. OpenCode describes the questions on its
+[Zen page](https://opencode.ai/docs/zen); the decision models of the plan are
+the entries of `https://opencode.ai/zen/go/v1/models` whose `type` is
+`decision`.
+
+- The request goes to `https://opencode.ai/inference/go/systemone/v1/systemone`.
+  `--base-url` replaces the part before the final `/systemone`. The key goes to
+  whatever address it names.
+- The key is the one saved or set as `OPENCODE_API_KEY`, which
+  [`kvit-coder auth login --provider go`](#kvit-coder-auth) saves. No
+  configuration file is needed or read.
+- It makes one attempt, of at most 10 seconds, and does not follow a redirect.
+- Neither the request nor the answer is written to a log or any other file.
+- The exit status is 0 when an answer was printed; 1 when there is none, with
+  one line on standard error giving the HTTP status and OpenCode's message
+  (`kvit-coder decide: HTTP 429: …`) or saying what else was wrong, such as a
+  missing key; and 2 for a flag or argument the command does not take.
+
 ### kvit-coder update
 
 `kvit-coder update` (or `kc update`) installs the newest release over the
